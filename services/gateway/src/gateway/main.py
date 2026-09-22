@@ -1,0 +1,303 @@
+"""Gateway device loop: telemetry generation, connectivity state machine,
+store-and-forward buffering, bounded drain on reconnect, and remote updates.
+
+The loop is driven by the deterministic connectivity model. While online it
+publishes live telemetry and drains the outbox oldest-first in bounded batches
+(never saturating a satellite uplink with a full backlog flush). While offline
+it appends to the durable outbox. Every drain emits a reconciliation event so
+the central fleet view can see catch-up progress.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import random
+import threading
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Protocol
+
+from gateway.buffer import TelemetryBuffer
+from gateway.config import GatewayConfig
+from gateway.connectivity import is_online
+from gateway.mqtt_client import (
+    MqttTransport,
+    parse_json_payload,
+    reconciled_payload,
+    reconciled_topic,
+    status_payload,
+    status_topic,
+    telemetry_payload,
+    telemetry_topic,
+    update_ack_payload,
+    update_ack_topic,
+    update_command_topic,
+)
+
+log = logging.getLogger("gateway")
+
+
+class Transport(Protocol):
+    def start(self) -> None: ...
+    def stop(self) -> None: ...
+    def is_connected(self) -> bool: ...
+    def publish(self, topic: str, payload: str, qos: int = 1, retain: bool = False) -> bool: ...
+    def subscribe(self, topic: str, callback: Callable[[str, str], None]) -> None: ...
+
+
+TransportFactory = Callable[..., Transport]
+
+
+def iso_utc(epoch_s: float) -> str:
+    return datetime.fromtimestamp(epoch_s, tz=timezone.utc).isoformat(timespec="milliseconds").replace(
+        "+00:00", "Z"
+    )
+
+
+@dataclass
+class TickReport:
+    now: float
+    online: bool
+    transition: str | None = None
+    published_live: int = 0
+    buffered: int = 0
+    drained: int = 0
+    remaining: int = 0
+    oldest_age_s: float | None = None
+
+
+@dataclass
+class UpdateResult:
+    from_version: str
+    to_version: str
+    status: str
+
+
+class DeviceLoop:
+    def __init__(
+        self,
+        config: GatewayConfig,
+        buffer: TelemetryBuffer,
+        transport_factory: TransportFactory,
+        clock: Callable[[], float] = time.time,
+        heartbeat_path: str | None = None,
+    ) -> None:
+        self._config = config
+        self._buffer = buffer
+        self._transport_factory = transport_factory
+        self._clock = clock
+        self._heartbeat_path = heartbeat_path
+        self._rng = random.Random(f"sensors-{config.gateway_id}")
+        self._transport: Transport | None = None
+        self._fw_lock = threading.Lock()
+        persisted_fw = buffer.get_meta("fw")
+        self._firmware = persisted_fw if persisted_fw is not None else config.firmware_version
+        self._seq = int(buffer.get_meta("seq", "0") or "0")
+        if config.online_s or config.offline_s:
+            self._cycle_overrides: tuple[int | None, int | None] = (config.online_s, config.offline_s)
+        else:
+            self._cycle_overrides = (None, None)
+
+    @property
+    def firmware_version(self) -> str:
+        with self._fw_lock:
+            return self._firmware
+
+    @property
+    def transport(self) -> Transport | None:
+        return self._transport
+
+    def _read_sensors(self) -> dict[str, float]:
+        return {
+            "temp_c": round(self._rng.uniform(18.0, 85.0), 2),
+            "vibration_mm_s": round(self._rng.uniform(0.0, 12.0), 2),
+            "power_w": round(self._rng.uniform(40.0, 400.0), 1),
+        }
+
+    def _make_transport(self) -> Transport:
+        def _on_connect() -> None:
+            self._transport_publish(
+                status_topic(self._config.gateway_id),
+                status_payload(
+                    self._config.gateway_id, "online", iso_utc(self._clock()), reason="connected"
+                ),
+                retain=True,
+            )
+            self._transport_subscribe(
+                update_command_topic(self._config.gateway_id), self._on_update_command
+            )
+
+        transport = self._transport_factory(on_connect=_on_connect)
+        self._transport = transport
+        transport.start()
+        return transport
+
+    def _transport_publish(self, topic: str, payload: str, retain: bool = False) -> bool:
+        transport = self._transport
+        if transport is None:
+            return False
+        return bool(transport.publish(topic, payload, retain=retain))
+
+    def _transport_subscribe(self, topic: str, callback: Callable[[str, str], None]) -> None:
+        if self._transport is not None:
+            self._transport.subscribe(topic, callback)
+
+    def apply_update(self, target_version: str) -> UpdateResult:
+        """Idempotent firmware switch: same version is a no-op, new version
+        applies and persists to the outbox meta store so it survives restarts."""
+        with self._fw_lock:
+            from_version = self._firmware
+            if target_version == from_version:
+                status = "noop"
+            else:
+                self._firmware = target_version
+                self._buffer.set_meta("fw", target_version)
+                status = "applied"
+        return UpdateResult(from_version=from_version, to_version=target_version, status=status)
+
+    def _on_update_command(self, topic: str, payload: str) -> None:
+        if topic != update_command_topic(self._config.gateway_id):
+            return
+        parsed = parse_json_payload(payload)
+        if parsed is None or not isinstance(parsed.get("version"), str):
+            log.warning("ignoring malformed update command: %r", payload)
+            return
+        result = self.apply_update(parsed["version"])
+        self._transport_publish(
+            update_ack_topic(self._config.gateway_id),
+            update_ack_payload(
+                self._config.gateway_id, result.from_version, result.to_version, result.status
+            ),
+        )
+        log.info(
+            "update command: %s -> %s (%s)", result.from_version, result.to_version, result.status
+        )
+
+    def _touch_heartbeat(self) -> None:
+        if self._heartbeat_path:
+            Path(self._heartbeat_path).touch(exist_ok=True)
+
+    def tick(self) -> TickReport:
+        now = self._clock()
+        gw = self._config.gateway_id
+        online = is_online(
+            self._config.profile, gw, now, *self._cycle_overrides
+        )
+        report = TickReport(now=now, online=online)
+
+        if online and self._transport is None:
+            self._make_transport()
+            report.transition = "online"
+            log.info("connectivity: online")
+        if not online and self._transport is not None:
+            self._transport_publish(
+                status_topic(gw),
+                status_payload(gw, "offline", iso_utc(now), reason="scheduled"),
+                retain=True,
+            )
+            self._transport.stop()
+            self._transport = None
+            report.transition = "offline"
+            log.info("connectivity: offline (scheduled window)")
+
+        self._seq += 1
+        self._buffer.set_meta("seq", str(self._seq))
+        payload = telemetry_payload(gw, self.firmware_version, iso_utc(now), self._seq,
+                                    self._read_sensors())
+        topic = telemetry_topic(gw)
+
+        if online and self._transport is not None and self._transport.is_connected():
+            if self._transport.publish(topic, payload):
+                report.published_live = 1
+            else:
+                self._buffer.append(topic, payload, now)
+                report.buffered = 1
+            report.drained, report.remaining, report.oldest_age_s = self._drain_outbox(now)
+        else:
+            self._buffer.append(topic, payload, now)
+            report.buffered = 1
+
+        self._touch_heartbeat()
+        return report
+
+    def _drain_outbox(self, now: float) -> tuple[int, int, float | None]:
+        backlog = self._buffer.pending_count()
+        if backlog == 0:
+            return 0, 0, None
+        oldest_age_s = self._buffer.oldest_age_s(now)
+        batch = self._buffer.next_batch(self._config.drain_batch)
+        for record in batch:
+            self._transport_publish(record.topic, record.payload)
+        self._buffer.mark_sent([record.id for record in batch])
+        remaining = backlog - len(batch)
+        self._transport_publish(
+            reconciled_topic(self._config.gateway_id),
+            reconciled_payload(
+                self._config.gateway_id, len(batch), remaining, oldest_age_s, iso_utc(now)
+            ),
+        )
+        log.info(
+            "drained %d buffered messages (%d remaining, oldest %.1fs old)",
+            len(batch), remaining, oldest_age_s or 0.0,
+        )
+        return len(batch), remaining, oldest_age_s
+
+    def run_forever(self, stop_event: threading.Event | None = None) -> None:
+        stop_event = stop_event or threading.Event()
+        while not stop_event.is_set():
+            self.tick()
+            stop_event.wait(self._config.telemetry_interval_s)
+
+
+def build_transport_factory(config: GatewayConfig) -> TransportFactory:
+    def factory(on_connect: Callable[[], None]) -> Transport:
+        return MqttTransport(  # pragma: no cover - thin wiring
+            host=config.broker_host,
+            port=config.broker_port,
+            client_id=f"gateway-{config.gateway_id}",
+            will_topic=status_topic(config.gateway_id),
+            will_payload=status_payload(config.gateway_id, "offline", "", reason="crash"),
+            on_connect=on_connect,
+        )
+
+    return factory
+
+
+def main() -> None:  # pragma: no cover - entrypoint wiring
+    logging.basicConfig(
+        level=os.environ.get("LOG_LEVEL", "INFO"), format="%(asctime)s %(levelname)s %(message)s"
+    )
+    from gateway.config import load_config
+
+    config = load_config()
+    buffer = TelemetryBuffer(config.buffer_path)
+    loop = DeviceLoop(
+        config=config,
+        buffer=buffer,
+        transport_factory=build_transport_factory(config),
+        heartbeat_path=os.environ.get("HEARTBEAT_PATH", "/tmp/gateway-heartbeat"),
+    )
+    stop = threading.Event()
+
+    def _shutdown(signum, frame):
+        log.info("signal %s received, shutting down", signum)
+        stop.set()
+
+    import signal
+
+    signal.signal(signal.SIGTERM, _shutdown)
+    signal.signal(signal.SIGINT, _shutdown)
+    try:
+        loop.run_forever(stop)
+    finally:
+        if loop.transport is not None:
+            loop.transport.stop()
+        buffer.close()
+
+
+if __name__ == "__main__":  # pragma: no cover
+    main()
