@@ -1,0 +1,132 @@
+name: edge-fleet
+
+services:
+  broker:
+    build: ./broker
+    restart: unless-stopped
+    volumes:
+      - broker-data:/mosquitto/data
+    healthcheck:
+      test: ["CMD-SHELL", "mosquitto_pub -h 127.0.0.1 -p 1883 -t health -m ok -q 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  ingest:
+    build: ./services/ingest
+    restart: unless-stopped
+    depends_on:
+      broker:
+        condition: service_healthy
+    environment:
+      BROKER_HOST: broker
+      BROKER_PORT: "1883"
+      API_PORT: "8080"
+      STALE_AFTER_S: "30"
+    ports:
+      - "8080:8080"
+
+  gw-001:
+    build: ./services/gateway
+    restart: unless-stopped
+    depends_on:
+      broker:
+        condition: service_healthy
+    environment: &gateway-env
+      GATEWAY_ID: gw-001
+      BROKER_HOST: broker
+      BROKER_PORT: "1883"
+      TELEMETRY_INTERVAL_S: "2"
+      CONNECTIVITY_PROFILE: stable
+      BUFFER_PATH: /data/outbox.db
+      HEARTBEAT_PATH: /tmp/gateway-heartbeat
+    volumes:
+      - gw-buffer-1:/data
+    healthcheck: &gateway-healthcheck
+      test:
+        - CMD
+        - python
+        - -c
+        - "import os,time,sys; sys.exit(0 if time.time()-os.path.getmtime('/tmp/gateway-heartbeat')<30 else 1)"
+      interval: 15s
+      timeout: 5s
+      retries: 4
+      start_period: 10s
+
+  gw-002:
+    build: ./services/gateway
+    restart: unless-stopped
+    depends_on:
+      broker:
+        condition: service_healthy
+    environment:
+      <<: *gateway-env
+      GATEWAY_ID: gw-002
+    volumes:
+      - gw-buffer-2:/data
+    healthcheck: *gateway-healthcheck
+
+  gw-003:
+    build: ./services/gateway
+    restart: unless-stopped
+    depends_on:
+      broker:
+        condition: service_healthy
+    environment:
+      <<: *gateway-env
+      GATEWAY_ID: gw-003
+      CONNECTIVITY_PROFILE: flaky
+      PROFILE_ONLINE_S: "40"
+      PROFILE_OFFLINE_S: "20"
+    volumes:
+      - gw-buffer-3:/data
+    healthcheck: *gateway-healthcheck
+
+  gw-004:
+    build: ./services/gateway
+    restart: unless-stopped
+    depends_on:
+      broker:
+        condition: service_healthy
+    environment:
+      <<: *gateway-env
+      GATEWAY_ID: gw-004
+      CONNECTIVITY_PROFILE: satellite
+      PROFILE_ONLINE_S: "12"
+      PROFILE_OFFLINE_S: "36"
+    volumes:
+      - gw-buffer-4:/data
+    healthcheck: *gateway-healthcheck
+
+  gw-005:
+    build: ./services/gateway
+    restart: unless-stopped
+    depends_on:
+      broker:
+        condition: service_healthy
+    environment:
+      <<: *gateway-env
+      GATEWAY_ID: gw-005
+      CONNECTIVITY_PROFILE: longhaul
+      PROFILE_ONLINE_S: "15"
+      PROFILE_OFFLINE_S: "75"
+    volumes:
+      - gw-buffer-5:/data
+    healthcheck: *gateway-healthcheck
+
+  ops:
+    build: ./deploy
+    profiles: ["tools"]
+    depends_on:
+      broker:
+        condition: service_healthy
+      ingest:
+        condition: service_started
+
+volumes:
+  broker-data:
+  gw-buffer-1:
+  gw-buffer-2:
+  gw-buffer-3:
+  gw-buffer-4:
+  gw-buffer-5:

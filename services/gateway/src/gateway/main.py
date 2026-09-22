@@ -294,8 +294,19 @@ def main() -> None:  # pragma: no cover - entrypoint wiring
     try:
         loop.run_forever(stop)
     finally:
-        if loop.transport is not None:
-            loop.transport.stop()
+        transport = loop.transport
+        if transport is not None:
+            transport.publish(
+                status_topic(config.gateway_id),
+                status_payload(
+                    config.gateway_id,
+                    "offline",
+                    iso_utc(time.time()),
+                    reason="shutdown",
+                ),
+                retain=True,
+            )
+            transport.stop()
         buffer.close()
 
 
