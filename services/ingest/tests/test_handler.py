@@ -149,3 +149,13 @@ class TestIngestHandler:
             "fleet/gw-1/status", json.dumps({"gw": "gw-1", "state": "online", "ts": "x"})
         )
         assert handler.stats == {"processed": 2, "dropped": 0}
+
+
+def test_seq_tracking_wired_through_handler():
+    registry = DeviceRegistry()
+    handler = IngestHandler(registry, clock=lambda: 1000.0)
+    for seq in (1, 2, 5):
+        handler.on_message("fleet/gw-9/telemetry", json.dumps(valid_telemetry(seq=seq)))
+    device = registry.device("gw-9", now_ts=1005.0)
+    assert device["last_seq"] == 5
+    assert device["gap_count"] == 2

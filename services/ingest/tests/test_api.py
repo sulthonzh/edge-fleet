@@ -37,7 +37,7 @@ def test_health_endpoint(api):
 
 def test_fleet_endpoint_shape(api):
     server, registry = api
-    registry.on_telemetry("gw-1", "1.0.0", ts=1000.0)
+    registry.on_telemetry("gw-1", "1.0.0", seq=1, ts=1000.0)
     status, body = get(server, "/api/fleet")
     assert status == 200
     assert body["total"] == 1
@@ -48,7 +48,7 @@ def test_fleet_endpoint_shape(api):
 
 def test_fleet_by_state_counts(api):
     server, registry = api
-    registry.on_telemetry("gw-1", "1.0.0", ts=1000.0)
+    registry.on_telemetry("gw-1", "1.0.0", seq=1, ts=1000.0)
     registry.on_status("gw-2", "offline", ts=1000.0)
     _, body = get(server, "/api/fleet")
     assert body["by_state"] == {"online": 1, "offline": 1}
@@ -56,7 +56,7 @@ def test_fleet_by_state_counts(api):
 
 def test_device_endpoint(api):
     server, registry = api
-    registry.on_telemetry("gw-7", "2.1.0", ts=1000.0)
+    registry.on_telemetry("gw-7", "2.1.0", seq=1, ts=1000.0)
     status, body = get(server, "/api/fleet/gw-7")
     assert status == 200
     assert body["gw"] == "gw-7"

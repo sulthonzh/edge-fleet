@@ -89,7 +89,9 @@ class IngestHandler:
             if errors:
                 self._drop(routed.gateway_id, routed.kind, "; ".join(errors))
                 return
-            self._registry.on_telemetry(routed.gateway_id, payload["fw"], self._clock())
+            self._registry.on_telemetry(
+                routed.gateway_id, payload["fw"], self._clock(), payload["seq"]
+            )
         elif routed.kind == "status":
             state = payload.get("state")
             if state not in ("online", "offline"):

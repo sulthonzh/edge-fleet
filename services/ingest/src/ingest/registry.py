@@ -23,6 +23,9 @@ class DeviceState:
     last_seen_ts: float | None = None
     last_status: str | None = None
     last_status_ts: float | None = None
+    last_seq: int | None = None
+    gap_count: int = 0
+    dup_count: int = 0
     telemetry_count: int = 0
     reconciliation_count: int = 0
     last_reconciliation: dict[str, Any] | None = None
@@ -35,6 +38,9 @@ class DeviceState:
             "fw": self.firmware,
             "last_seen_ts": self.last_seen_ts,
             "telemetry_count": self.telemetry_count,
+            "last_seq": self.last_seq,
+            "gap_count": self.gap_count,
+            "dup_count": self.dup_count,
             "reconciliation_count": self.reconciliation_count,
             "last_reconciliation": self.last_reconciliation,
         }
@@ -46,12 +52,18 @@ class DeviceRegistry:
         self._devices: dict[str, DeviceState] = {}
         self._stale_after_s = stale_after_s
 
-    def on_telemetry(self, gateway_id: str, firmware: str, ts: float) -> None:
+    def on_telemetry(self, gateway_id: str, firmware: str, ts: float, seq: int) -> None:
         with self._lock:
             state = self._devices.setdefault(gateway_id, DeviceState(gateway_id=gateway_id))
             state.firmware = firmware
             state.last_seen_ts = max(state.last_seen_ts or 0.0, ts)
             state.telemetry_count += 1
+            if state.last_seq is None or seq > state.last_seq:
+                if state.last_seq is not None:
+                    state.gap_count += seq - state.last_seq - 1
+                state.last_seq = seq
+            else:
+                state.dup_count += 1
 
     def on_status(self, gateway_id: str, status: str, ts: float) -> None:
         with self._lock:
