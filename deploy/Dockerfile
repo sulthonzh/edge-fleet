@@ -1,0 +1,14 @@
+# syntax=docker/dockerfile:1
+# test stage runs the orchestrator unit suite; runtime is the operator CLI.
+FROM python:3.12-slim AS test
+WORKDIR /app
+RUN pip install --no-cache-dir pytest pytest-cov paho-mqtt==2.1.0
+COPY pytest.ini rollout.py ./
+COPY tests/ tests/
+CMD ["python", "-m", "pytest", "-q"]
+
+FROM python:3.12-slim AS runtime
+RUN pip install --no-cache-dir paho-mqtt==2.1.0
+WORKDIR /deploy
+COPY rollout.py ./
+ENTRYPOINT ["python", "/deploy/rollout.py"]

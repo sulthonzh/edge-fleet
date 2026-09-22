@@ -1,0 +1,308 @@
+#!/usr/bin/env python3
+"""Staged rollout orchestrator for the edge fleet.
+
+Answers two operational questions:
+
+1. "How do we safely update 100,000 devices?" — rollouts proceed in waves
+   (canary -> early majority -> everyone). Each wave is health-gated: if any
+   device in the wave reports a failed update, the rollout aborts before
+   touching the rest of the fleet.
+
+2. "Why didn't a remote device receive its update?" — commands are published
+   RETAINED with QoS 1. A device that was offline during the rollout is not a
+   failure: it receives the command the moment it reconnects and subscribes.
+   Such devices are reported as ``deferred`` and converge on their own.
+
+Usage:
+    python rollout.py plan --devices gw-1,gw-2,gw-3 [--waves 5,25,100]
+    python rollout.py run  --api http://ingest:8080 --broker broker:1883 \
+        --target-version 2.1.0 [--waves 5,25,100] [--ack-timeout 45]
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+import time
+import urllib.error
+import urllib.request
+from dataclasses import dataclass, field
+
+DEFAULT_WAVES = (0.05, 0.25, 1.0)
+
+
+@dataclass(frozen=True)
+class RolloutPlan:
+    target_version: str
+    waves: tuple[list[str], ...]
+
+    @property
+    def all_devices(self) -> list[str]:
+        return [device for wave in self.waves for device in wave]
+
+
+def compute_waves(
+    devices: list[str], fractions: tuple[float, ...] = DEFAULT_WAVES
+) -> tuple[list[str], ...]:
+    """Partition devices into cumulative-percentage waves.
+
+    The canary wave always contains at least one device; the final wave absorbs
+    rounding remainder so every device appears exactly once, in input order.
+    """
+    if not devices:
+        return ()
+    n = len(devices)
+    cumulative: list[int] = []
+    for fraction in fractions:
+        target = max(round(n * fraction), (cumulative[-1] + 1) if cumulative else 1, 1)
+        cumulative.append(min(target, n))
+    cumulative[-1] = n
+    waves: list[list[str]] = []
+    previous = 0
+    for bound in cumulative:
+        if bound > previous:
+            waves.append(devices[previous:bound])
+        previous = bound
+    return tuple(waves)
+
+
+def parse_wave_fractions(spec: str) -> tuple[float, ...]:
+    """Accept both '5,25,100' (percent) and '0.05,0.25,1' (fraction) forms."""
+    parts = [part.strip() for part in spec.split(",") if part.strip()]
+    try:
+        values = [float(part) for part in parts]
+    except ValueError as exc:
+        raise ValueError(f"waves must be comma-separated percentages, got {spec!r}") from exc
+    if not values:
+        raise ValueError("at least one wave percentage is required")
+    if any(value > 1 for value in values):
+        values = [value / 100.0 for value in values]
+    if any(not 0 < value <= 1 for value in values):
+        raise ValueError("wave percentages must be in (0, 1]")
+    return tuple(values)
+
+
+@dataclass
+class AckTracker:
+    wave: list[str] = field(default_factory=list)
+    applied: set[str] = field(default_factory=set)
+    noop: set[str] = field(default_factory=set)
+    failed: set[str] = field(default_factory=set)
+
+    def record(self, gateway_id: str, status: str) -> None:
+        if status == "applied":
+            self.applied.add(gateway_id)
+        elif status == "noop":
+            self.noop.add(gateway_id)
+        elif status == "error":
+            self.failed.add(gateway_id)
+
+    @property
+    def deferred(self) -> set[str]:
+        acknowledged = self.applied | self.noop | self.failed
+        return set(self.wave) - acknowledged
+
+
+@dataclass(frozen=True)
+class WaveVerdict:
+    status: str
+    applied: list[str]
+    noop: list[str]
+    failed: list[str]
+    deferred: list[str]
+
+    @property
+    def ok(self) -> bool:
+        return self.status == "pass"
+
+
+def evaluate_wave(tracker: AckTracker) -> WaveVerdict:
+    """A wave passes when no device reported an error. Offline devices without
+    an ack are deferred (they converge via the retained command on reconnect)."""
+    failed = sorted(tracker.failed)
+    status = "fail" if failed else "pass"
+    return WaveVerdict(
+        status=status,
+        applied=sorted(tracker.applied),
+        noop=sorted(tracker.noop),
+        failed=failed,
+        deferred=sorted(tracker.deferred),
+    )
+
+
+def fetch_fleet(api_base: str) -> list[str]:
+    with urllib.request.urlopen(f"{api_base.rstrip('/')}/api/fleet", timeout=10) as response:
+        body = json.loads(response.read())
+    return [device["gw"] for device in body.get("devices", [])]
+
+
+def fetch_device(api_base: str, gateway_id: str) -> dict | None:
+    try:
+        with urllib.request.urlopen(
+            f"{api_base.rstrip('/')}/api/fleet/{gateway_id}", timeout=10
+        ) as response:
+            return json.loads(response.read())
+    except urllib.error.HTTPError:
+        return None
+
+
+def build_report(target_version: str, verdicts: list[WaveVerdict]) -> dict:
+    applied = sorted({gw for verdict in verdicts for gw in verdict.applied + verdict.noop})
+    deferred = sorted(
+        {gw for verdict in verdicts for gw in verdict.deferred}
+        - set(applied)
+    )
+    failed = sorted({gw for verdict in verdicts for gw in verdict.failed})
+    return {
+        "target_version": target_version,
+        "waves": [
+            {
+                "status": verdict.status,
+                "applied": verdict.applied,
+                "noop": verdict.noop,
+                "failed": verdict.failed,
+                "deferred": verdict.deferred,
+            }
+            for verdict in verdicts
+        ],
+        "applied": applied,
+        "deferred": deferred,
+        "failed": failed,
+        "aborted": any(verdict.status == "fail" for verdict in verdicts),
+    }
+
+
+def run_rollout(
+    target_version: str,
+    devices: list[str],
+    fractions: tuple[float, ...],
+    publish_command,
+    await_acks,
+    log=print,
+) -> dict:
+    """Drive the rollout wave by wave.
+
+    ``publish_command(gateway_id)`` issues the retained update command;
+    ``await_acks(wave)`` blocks for the ack window and returns a populated
+    AckTracker for that wave.
+    """
+    waves = compute_waves(devices, fractions)
+    verdicts: list[WaveVerdict] = []
+    for index, wave in enumerate(waves, start=1):
+        log(f"wave {index}/{len(waves)}: {len(wave)} device(s): {', '.join(wave)}")
+        for gateway_id in wave:
+            publish_command(gateway_id)
+        tracker = await_acks(wave)
+        verdict = evaluate_wave(tracker)
+        verdicts.append(verdict)
+        log(
+            f"wave {index} verdict: {verdict.status} "
+            f"(applied={len(verdict.applied)} noop={len(verdict.noop)} "
+            f"deferred={len(verdict.deferred)} failed={len(verdict.failed)})"
+        )
+        if not verdict.ok:
+            log("aborting rollout: failed devices in wave")
+            break
+    return build_report(target_version, verdicts)
+
+
+def main(argv: list[str] | None = None) -> int:  # pragma: no cover - CLI wiring
+    parser = argparse.ArgumentParser(description=__doc__)
+    subparsers = parser.add_subparsers(dest="command", required=True)
+
+    plan_parser = subparsers.add_parser("plan", help="show the wave partition")
+    plan_parser.add_argument("--devices", required=True, help="comma-separated gateway ids")
+    plan_parser.add_argument("--target-version", default="0.0.0")
+    plan_parser.add_argument("--waves", default="5,25,100", help="wave percentages")
+    plan_parser.add_argument("--json", action="store_true", help="emit JSON")
+
+    run_parser = subparsers.add_parser("run", help="execute the rollout")
+    run_parser.add_argument("--api", required=True, help="ingest api base url")
+    run_parser.add_argument("--broker", default="localhost:1883")
+    run_parser.add_argument("--target-version", required=True)
+    run_parser.add_argument("--waves", default="5,25,100")
+    run_parser.add_argument("--ack-timeout", type=float, default=45.0)
+
+    args = parser.parse_args(argv)
+
+    if args.command == "plan":
+        devices = [device for device in args.devices.split(",") if device]
+        plan = RolloutPlan(
+            target_version=args.target_version,
+            waves=compute_waves(devices, parse_wave_fractions(args.waves)),
+        )
+        if args.json:
+            print(json.dumps(build_plan_json(plan), indent=2))
+        else:
+            for index, wave in enumerate(plan.waves, start=1):
+                print(f"wave {index}: {len(wave)} device(s): {', '.join(wave)}")
+        return 0
+
+    import paho.mqtt.client as mqtt
+
+    fractions = parse_wave_fractions(args.waves)
+    devices = fetch_fleet(args.api)
+    if not devices:
+        print("no devices discovered from api; nothing to do", file=sys.stderr)
+        return 1
+
+    acks: dict[str, str] = {}
+    ack_client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="rollout-acks")
+
+    def on_message(client, userdata, message):
+        try:
+            payload = json.loads(message.payload.decode("utf-8"))
+        except ValueError:
+            return
+        gateway_id = payload.get("gw")
+        status = payload.get("status")
+        if isinstance(gateway_id, str) and isinstance(status, str):
+            acks[gateway_id] = status
+
+    ack_client.on_message = on_message
+    ack_client.on_connect = lambda c, u, f, rc, props: c.subscribe("fleet/+/evt/update_ack", qos=1)
+    host, _, port = args.broker.partition(":")
+    ack_client.connect(host, int(port or 1883), keepalive=30)
+    ack_client.loop_start()
+
+    def publish_command(gateway_id: str) -> None:
+        ack_client.publish(
+            f"fleet/{gateway_id}/cmd/update",
+            json.dumps({"version": args.target_version}),
+            qos=1,
+            retain=True,
+        )
+
+    def await_acks(wave: list[str]) -> AckTracker:
+        deadline = time.monotonic() + args.ack_timeout
+        tracker = AckTracker(wave=wave)
+        while time.monotonic() < deadline:
+            tracker = AckTracker(wave=wave)
+            for gateway_id in wave:
+                if gateway_id in acks:
+                    tracker.record(gateway_id, acks[gateway_id])
+            if not tracker.deferred:
+                return tracker
+            time.sleep(1.0)
+        return tracker
+
+    try:
+        report = run_rollout(args.target_version, devices, fractions, publish_command, await_acks)
+    finally:
+        ack_client.loop_stop()
+        ack_client.disconnect()
+    print(json.dumps(report, indent=2))
+    return 1 if report["failed"] else 0
+
+
+def build_plan_json(plan: RolloutPlan) -> dict:
+    return {
+        "target_version": plan.target_version,
+        "total": len(plan.all_devices),
+        "waves": [list(wave) for wave in plan.waves],
+    }
+
+
+if __name__ == "__main__":  # pragma: no cover
+    raise SystemExit(main())
