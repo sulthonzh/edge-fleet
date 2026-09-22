@@ -1,0 +1,21 @@
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+htmlcov/
+*.egg-info/
+build/
+dist/
+.venv/
+
+# Data / volumes
+*.db
+*.db-wal
+*.db-shm
+data/
+
+# OS / editor
+.DS_Store
+.idea/
+.vscode/
