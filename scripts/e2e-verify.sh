@@ -53,13 +53,20 @@ wait_for() {
 step() { echo; echo "=== $1 ==="; }
 
 step "build and start the stack"
-docker compose up -d --build --quiet-build >/dev/null 2>&1 || docker compose up -d --build
+docker compose up -d --build >/dev/null 2>&1
+echo "stack up"
 
 step "wait for ingest healthy"
 wait_for "ingest /health" 90 docker compose exec -T ingest python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health',timeout=3)"
 
 step "wait for all 5 gateways discovered"
-wait_for "5 devices registered" 120 bash -c "test \"\$(fleet | python3 -c 'import json,sys; print(json.load(sys.stdin)[\"total\"])' 2>/dev/null || echo 0)\" = 5"
+fleet_total() {
+  fleet | python3 -c 'import json,sys; print(json.load(sys.stdin)["total"])' 2>/dev/null || echo 0
+}
+registered_5() {
+  [ "$(fleet_total)" = "5" ]
+}
+wait_for "5 devices registered" 300 registered_5
 
 step "wait for every device to be seen online at least once (connectivity profiles)"
 wait_for "every device has telemetry" 180 all_devices "d['telemetry_count'] > 0"

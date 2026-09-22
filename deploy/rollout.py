@@ -184,16 +184,19 @@ def run_rollout(
     """Drive the rollout wave by wave.
 
     ``publish_command(gateway_id)`` issues the retained update command;
-    ``await_acks(wave)`` blocks for the ack window and returns a populated
-    AckTracker for that wave.
+    ``await_acks(wave, started_at)`` blocks for the ack window and returns a
+    populated AckTracker for that wave. Only acks observed after the wave's
+    commands were published count toward its verdict — retained-command
+    redeliveries from earlier waves must not pollute later verdicts.
     """
     waves = compute_waves(devices, fractions)
     verdicts: list[WaveVerdict] = []
     for index, wave in enumerate(waves, start=1):
         log(f"wave {index}/{len(waves)}: {len(wave)} device(s): {', '.join(wave)}")
+        started_at = time.monotonic()
         for gateway_id in wave:
             publish_command(gateway_id)
-        tracker = await_acks(wave)
+        tracker = await_acks(wave, started_at)
         verdict = evaluate_wave(tracker)
         verdicts.append(verdict)
         log(
@@ -247,7 +250,7 @@ def main(argv: list[str] | None = None) -> int:  # pragma: no cover - CLI wiring
         print("no devices discovered from api; nothing to do", file=sys.stderr)
         return 1
 
-    acks: dict[str, str] = {}
+    acks: dict[str, tuple[str, float]] = {}
     ack_client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="rollout-acks")
 
     def on_message(client, userdata, message):
@@ -258,7 +261,7 @@ def main(argv: list[str] | None = None) -> int:  # pragma: no cover - CLI wiring
         gateway_id = payload.get("gw")
         status = payload.get("status")
         if isinstance(gateway_id, str) and isinstance(status, str):
-            acks[gateway_id] = status
+            acks[gateway_id] = (status, time.monotonic())
 
     ack_client.on_message = on_message
     ack_client.on_connect = lambda c, u, f, rc, props: c.subscribe("fleet/+/evt/update_ack", qos=1)
@@ -274,14 +277,15 @@ def main(argv: list[str] | None = None) -> int:  # pragma: no cover - CLI wiring
             retain=True,
         )
 
-    def await_acks(wave: list[str]) -> AckTracker:
-        deadline = time.monotonic() + args.ack_timeout
+    def await_acks(wave: list[str], started_at: float) -> AckTracker:
+        deadline = started_at + args.ack_timeout
         tracker = AckTracker(wave=wave)
         while time.monotonic() < deadline:
             tracker = AckTracker(wave=wave)
             for gateway_id in wave:
-                if gateway_id in acks:
-                    tracker.record(gateway_id, acks[gateway_id])
+                ack = acks.get(gateway_id)
+                if ack is not None and ack[1] >= started_at:
+                    tracker.record(gateway_id, ack[0])
             if not tracker.deferred:
                 return tracker
             time.sleep(1.0)

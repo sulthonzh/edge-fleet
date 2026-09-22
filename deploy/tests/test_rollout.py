@@ -110,7 +110,7 @@ class TestRunRollout:
         def publish(gateway_id):
             commands.append(gateway_id)
 
-        def await_acks(wave):
+        def await_acks(wave, started_at=0.0):
             tracker = AckTracker(wave=wave)
             for gateway_id in wave:
                 tracker.record(gateway_id, "applied")
@@ -132,7 +132,7 @@ class TestRunRollout:
         def publish(gateway_id):
             commands.append(gateway_id)
 
-        def await_acks(wave):
+        def await_acks(wave, started_at=0.0):
             tracker = AckTracker(wave=wave)
             for gateway_id in wave:
                 tracker.record(
@@ -150,7 +150,7 @@ class TestRunRollout:
         assert len(commands) == canary_size
 
     def test_deferred_devices_reported_but_not_aborting(self):
-        def await_acks(wave):
+        def await_acks(wave, started_at=0.0):
             return AckTracker(wave=wave)
 
         report = run_rollout(

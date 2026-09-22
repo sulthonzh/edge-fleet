@@ -160,13 +160,29 @@ class DeviceLoop:
         return UpdateResult(from_version=from_version, to_version=target_version, status=status)
 
     def _on_update_command(self, topic: str, payload: str) -> None:
+        """Runs on the MQTT network thread: must never raise (an exception
+        here kills paho's callback loop and deafens the gateway), so failures
+        surface as an error ack the rollout orchestrator treats as a failure."""
         if topic != update_command_topic(self._config.gateway_id):
             return
         parsed = parse_json_payload(payload)
         if parsed is None or not isinstance(parsed.get("version"), str):
             log.warning("ignoring malformed update command: %r", payload)
             return
-        result = self.apply_update(parsed["version"])
+        try:
+            result = self.apply_update(parsed["version"])
+        except Exception:
+            log.exception("failed to apply update to %s", parsed["version"])
+            self._transport_publish(
+                update_ack_topic(self._config.gateway_id),
+                update_ack_payload(
+                    self._config.gateway_id,
+                    self.firmware_version,
+                    parsed["version"],
+                    "error",
+                ),
+            )
+            return
         self._transport_publish(
             update_ack_topic(self._config.gateway_id),
             update_ack_payload(

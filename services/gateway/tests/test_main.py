@@ -293,6 +293,18 @@ class TestUpdateCommands:
         assert len(transport.published) == before
         assert loop.firmware_version == "1.0.0"
 
+    def test_apply_failure_publishes_error_ack(self, tmp_path, monkeypatch):
+        loop, transport = self._connected_loop(tmp_path)
+
+        def broken_apply(target_version):
+            raise RuntimeError("sqlite exploded")
+
+        monkeypatch.setattr(loop, "apply_update", broken_apply)
+        transport.deliver(f"fleet/{GW}/cmd/update", json.dumps({"version": "9.9.9"}))
+        acks = [json.loads(p) for p in transport.published_on(f"fleet/{GW}/evt/update_ack")]
+        assert acks[-1]["status"] == "error"
+        assert acks[-1]["to"] == "9.9.9"
+
     def test_new_telemetry_carries_new_firmware(self, tmp_path):
         loop, transport = self._connected_loop(tmp_path)
         transport.deliver(f"fleet/{GW}/cmd/update", json.dumps({"version": "2.1.0"}))

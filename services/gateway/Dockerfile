@@ -20,9 +20,11 @@ CMD ["python", "-m", "pytest", "-q"]
 FROM python:3.12-slim AS runtime
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1
-RUN useradd --system --uid 10001 --home /app gateway
+RUN useradd --system --uid 10001 --home /app gateway \
+    && mkdir -p /data && chown gateway:gateway /data
 WORKDIR /app
 COPY --from=builder /install /usr/local
 COPY src/ ./
 USER gateway
+VOLUME ["/data"]
 CMD ["python", "-m", "gateway.main"]

@@ -103,3 +103,21 @@ def test_wal_mode_enabled(tmp_path):
     mode = buffer._conn.execute("PRAGMA journal_mode").fetchone()[0]
     buffer.close()
     assert mode.lower() == "wal"
+
+
+def test_concurrent_append_and_meta_writes_from_two_threads(buf):
+    import threading
+
+    def append_many():
+        for i in range(25):
+            buf.append("t", f"thread-a-{i}")
+
+    def meta_many():
+        for i in range(25):
+            buf.set_meta("counter", str(i))
+
+    t1 = threading.Thread(target=append_many)
+    t2 = threading.Thread(target=meta_many)
+    t1.start(); t2.start(); t1.join(); t2.join()
+    assert buf.pending_count() == 25
+    assert buf.get_meta("counter") == "24"
