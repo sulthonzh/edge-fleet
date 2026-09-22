@@ -44,25 +44,53 @@ Each pillar maps to a real operational question from large-scale edge computing:
 ## Quickstart
 
 ```bash
-make demo        # build + start the fleet, run a scripted chaos scenario
-curl -s localhost:8080/api/fleet | python3 -m json.tool
-make test-unit   # all unit tests in Docker (pytest, coverage-gated at 90%)
-make e2e         # full integration: chaos, LWT, reconciliation, staged rollout
+make up          # build + start broker, ingest, and the 5-gateway fleet
+make fleet       # fleet snapshot via the ingest API (daemon-agnostic)
+make demo        # guided chaos walkthrough: buffering, drain, rollout
+make test-unit   # all unit tests in Docker (145 tests, coverage-gated at 90%)
+make e2e         # full verification: LWT crash, reconciliation, staged rollout
 ```
+
+On a local docker daemon the ingest API is also reachable directly at
+`http://localhost:18080` (override with `INGEST_PORT`). Every workflow uses
+containers only — no bind mounts — so the stack behaves identically on Docker
+Desktop, OrbStack, or a remote daemon over SSH (`docker context`).
+
+## Verified behaviors
+
+The e2e suite (`make e2e`) proves, against the running stack:
+
+- all five gateways register and stream validated telemetry
+- store-and-forward: satellite/long-haul gateways buffer while offline and
+  drain in bounded batches on reconnect (`reconciliation_count > 0`)
+- crash detection: a `SIGKILL`ed gateway is announced offline by the broker's
+  Last Will within ~15 s, and recovers on restart
+- staged rollout: canary applies, waves gate on acks, an `error` ack aborts,
+  offline devices defer and converge via retained commands (measured: full
+  fleet on the new version 21 s after rollout end)
 
 ## Layout
 
 - `services/gateway` — edge gateway simulator: connectivity model, store-and-forward outbox, QoS-1 MQTT, update agent
 - `services/ingest` — telemetry ingestion: schema validation, device registry, fleet health API
 - `deploy/rollout.py` — staged rollout orchestrator with health gates and ack tracking
-- `broker/` — mosquitto configuration
-- `docs/` — architecture, fleet update strategy, offline/reconnect design, operations runbook
+- `broker/` — mosquitto configuration (persistence, Last Will friendly)
+- `docs/` — [architecture](docs/architecture.md) · [fleet updates](docs/fleet-updates.md) · [offline & reconnect](docs/offline-reconnect.md) · [operations runbook](docs/operations-runbook.md)
 
-## Status
+## Image discipline
 
-Work in progress — see `docs/` for design documents as they land.
+| Image | Size |
+|---|---|
+| gateway / ingest runtime (multi-stage, non-root) | 178 MB |
+| of which: app layer / dependency layer | 49 kB / 831 kB |
+| mosquitto broker | 23.9 MB |
+| naive `python:3.12` full base (for comparison) | 1.62 GB |
+
+A firmware update that changes only app code ships ~50 kB of new layers —
+layer reuse, not heroics. Details and measured numbers in
+[docs/fleet-updates.md](docs/fleet-updates.md).
 
 ## Note on history
 
-This repository is a portfolio project built in a focused session; commit dates
-reflect real development time.
+This repository is a portfolio project built in a focused session; commit
+dates reflect real development time.
