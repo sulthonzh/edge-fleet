@@ -32,6 +32,12 @@ def main() -> None:  # pragma: no cover - entrypoint wiring
     log.info("fleet api listening on :%d", api_port)
 
     client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="ingest")
+    if os.environ.get("MQTT_TLS", "").strip().lower() in ("1", "true", "yes"):
+        client.tls_set(
+            ca_certs=os.environ.get("MQTT_CA", ""),
+            certfile=os.environ.get("MQTT_CERT", ""),
+            keyfile=os.environ.get("MQTT_KEY", ""),
+        )
     client.on_message = lambda c, u, m: handler.on_message(
         m.topic, m.payload.decode("utf-8", errors="replace")
     )

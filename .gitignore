@@ -19,3 +19,9 @@ data/
 .DS_Store
 .idea/
 .vscode/
+
+# demo mTLS certs (generated, never commit private keys)
+broker/certs/
+services/gateway/certs/
+services/ingest/certs/
+deploy/certs/

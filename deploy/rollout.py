@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import time
 import urllib.error
@@ -265,6 +266,12 @@ def main(argv: list[str] | None = None) -> int:  # pragma: no cover - CLI wiring
 
     ack_client.on_message = on_message
     ack_client.on_connect = lambda c, u, f, rc, props: c.subscribe("fleet/+/evt/update_ack", qos=1)
+    if os.environ.get("MQTT_TLS", "").strip().lower() in ("1", "true", "yes"):
+        ack_client.tls_set(
+            ca_certs=os.environ.get("MQTT_CA", ""),
+            certfile=os.environ.get("MQTT_CERT", ""),
+            keyfile=os.environ.get("MQTT_KEY", ""),
+        )
     host, _, port = args.broker.partition(":")
     ack_client.connect(host, int(port or 1883), keepalive=30)
     ack_client.loop_start()

@@ -278,6 +278,9 @@ def build_transport_factory(config: GatewayConfig) -> TransportFactory:
             will_topic=status_topic(config.gateway_id),
             will_payload=status_payload(config.gateway_id, "offline", "", reason="crash"),
             on_connect=on_connect,
+            tls_ca=config.ca_path or None,
+            tls_cert=config.cert_path or None,
+            tls_key=config.key_path or None,
         )
 
     return factory

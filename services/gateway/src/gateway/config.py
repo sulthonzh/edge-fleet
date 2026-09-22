@@ -24,6 +24,25 @@ class GatewayConfig:
     online_s: int
     offline_s: int
     drain_batch: int
+    use_tls: bool = False
+    ca_path: str = ""
+    cert_path: str = ""
+    key_path: str = ""
+
+
+_TRUTHY = {"1", "true", "yes"}
+_FALSY = {"0", "false", "no"}
+
+
+def _flag(env: dict[str, str], key: str, default: bool) -> bool:
+    raw = env.get(key, "").strip().lower()
+    if raw == "":
+        return default
+    if raw in _TRUTHY:
+        return True
+    if raw in _FALSY:
+        return False
+    raise ConfigError(f"{key} must be one of {sorted(_TRUTHY | _FALSY)}, got {raw!r}")
 
 
 def _require_str(env: dict[str, str], key: str, default: str | None = None) -> str:
@@ -87,6 +106,16 @@ def load_config(env: dict[str, str] | None = None) -> GatewayConfig:
     if drain_batch < 1:
         raise ConfigError(f"DRAIN_BATCH must be >= 1, got {drain_batch}")
 
+    use_tls = _flag(env, "MQTT_TLS", False)
+    ca_path = cert_path = key_path = ""
+    if use_tls:
+        ca_path = _require_str(env, "MQTT_CA")
+        cert_path = _require_str(env, "MQTT_CERT")
+        key_path = _require_str(env, "MQTT_KEY")
+        for label, path in (("MQTT_CA", ca_path), ("MQTT_CERT", cert_path), ("MQTT_KEY", key_path)):
+            if not os.path.isfile(path):
+                raise ConfigError(f"{label} file not found: {path}")
+
     return GatewayConfig(
         gateway_id=gateway_id,
         broker_host=_require_str(env, "BROKER_HOST", "localhost"),
@@ -98,4 +127,8 @@ def load_config(env: dict[str, str] | None = None) -> GatewayConfig:
         online_s=online_s,
         offline_s=offline_s,
         drain_batch=drain_batch,
+        use_tls=use_tls,
+        ca_path=ca_path,
+        cert_path=cert_path,
+        key_path=key_path,
     )

@@ -11,4 +11,6 @@ FROM python:3.12-slim AS runtime
 RUN pip install --no-cache-dir paho-mqtt==2.1.0
 WORKDIR /deploy
 COPY rollout.py ./
+COPY certs/ /certs/
+RUN chmod 644 /certs/ops.crt /certs/ca.crt && chmod 600 /certs/ops.key
 ENTRYPOINT ["python", "/deploy/rollout.py"]

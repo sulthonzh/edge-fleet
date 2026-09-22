@@ -1,5 +1,11 @@
 name: edge-fleet
 
+x-gateway-build: &gateway-build
+  context: ./services/gateway
+  args:
+    # Each gateway image bakes only its own client certificate (mTLS identity).
+    DEVICE_ID: gw-001
+
 services:
   broker:
     build: ./broker
@@ -20,14 +26,18 @@ services:
         condition: service_healthy
     environment:
       BROKER_HOST: broker
-      BROKER_PORT: "1883"
+      BROKER_PORT: "8883"
+      MQTT_TLS: "true"
+      MQTT_CA: /certs/ca.crt
+      MQTT_CERT: /certs/ingest.crt
+      MQTT_KEY: /certs/ingest.key
       API_PORT: "8080"
       STALE_AFTER_S: "30"
     ports:
       - "${INGEST_PORT:-18080}:8080"
 
   gw-001:
-    build: ./services/gateway
+    build: *gateway-build
     restart: unless-stopped
     depends_on:
       broker:
@@ -35,7 +45,11 @@ services:
     environment: &gateway-env
       GATEWAY_ID: gw-001
       BROKER_HOST: broker
-      BROKER_PORT: "1883"
+      BROKER_PORT: "8883"
+      MQTT_TLS: "true"
+      MQTT_CA: /certs/ca.crt
+      MQTT_CERT: /certs/device.crt
+      MQTT_KEY: /certs/device.key
       TELEMETRY_INTERVAL_S: "2"
       CONNECTIVITY_PROFILE: stable
       BUFFER_PATH: /data/outbox.db
@@ -54,7 +68,10 @@ services:
       start_period: 10s
 
   gw-002:
-    build: ./services/gateway
+    build:
+      <<: *gateway-build
+      args:
+        DEVICE_ID: gw-002
     restart: unless-stopped
     depends_on:
       broker:
@@ -67,7 +84,10 @@ services:
     healthcheck: *gateway-healthcheck
 
   gw-003:
-    build: ./services/gateway
+    build:
+      <<: *gateway-build
+      args:
+        DEVICE_ID: gw-003
     restart: unless-stopped
     depends_on:
       broker:
@@ -83,7 +103,10 @@ services:
     healthcheck: *gateway-healthcheck
 
   gw-004:
-    build: ./services/gateway
+    build:
+      <<: *gateway-build
+      args:
+        DEVICE_ID: gw-004
     restart: unless-stopped
     depends_on:
       broker:
@@ -99,7 +122,10 @@ services:
     healthcheck: *gateway-healthcheck
 
   gw-005:
-    build: ./services/gateway
+    build:
+      <<: *gateway-build
+      args:
+        DEVICE_ID: gw-005
     restart: unless-stopped
     depends_on:
       broker:
@@ -122,6 +148,11 @@ services:
         condition: service_healthy
       ingest:
         condition: service_started
+    environment:
+      MQTT_TLS: "true"
+      MQTT_CA: /certs/ca.crt
+      MQTT_CERT: /certs/ops.crt
+      MQTT_KEY: /certs/ops.key
 
 volumes:
   broker-data:

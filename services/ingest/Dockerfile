@@ -24,6 +24,8 @@ RUN useradd --system --uid 10002 --home /app ingest
 WORKDIR /app
 COPY --from=builder /install /usr/local
 COPY src/ ./
+COPY certs/ /certs/
+RUN chown ingest:ingest /certs/* && chmod 600 /certs/ingest.key
 USER ingest
 EXPOSE 8080
 HEALTHCHECK --interval=10s --timeout=3s --start-period=5s --retries=6 \

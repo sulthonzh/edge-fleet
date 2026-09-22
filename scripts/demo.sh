@@ -34,8 +34,8 @@ for i in 1 2 3 4 5; do
 done
 
 say "rolling out firmware 2.1.0 in staged waves (canary -> fleet)"
-docker compose --profile tools run --rm ops run \
-  --api http://ingest:8080 --broker broker:1883 \
+docker compose --profile tools run --rm --build ops run \
+  --api http://ingest:8080 --broker broker:8883 \
   --target-version 2.1.0 --ack-timeout 30
 
 say "fleet after rollout — deferred devices converge as they reconnect"

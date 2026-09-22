@@ -1,9 +1,12 @@
-.PHONY: build up down logs ps test-unit e2e fleet rollout demo clean
+.PHONY: certs build up down logs ps test-unit e2e fleet rollout demo clean
 
-build:
+certs:
+	bash scripts/gen-certs.sh
+
+build: certs
 	docker compose build
 
-up:
+up: certs
 	docker compose up -d --build
 
 down:
@@ -23,7 +26,7 @@ fleet:
 	docker compose exec ingest python -c "import urllib.request,json; print(json.dumps(json.load(urllib.request.urlopen('http://127.0.0.1:8080/api/fleet')), indent=2))"
 
 rollout:
-	docker compose --profile tools run --rm ops run --api http://ingest:8080 --broker broker:1883 --target-version ${VERSION:-2.1.0} --ack-timeout ${ACK_TIMEOUT:-30}
+	docker compose --profile tools run --rm --build ops run --api http://ingest:8080 --broker broker:8883 --target-version ${VERSION:-2.1.0} --ack-timeout ${ACK_TIMEOUT:-30}
 
 e2e:
 	scripts/e2e-verify.sh

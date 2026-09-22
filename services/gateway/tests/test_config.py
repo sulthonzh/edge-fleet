@@ -93,3 +93,53 @@ def test_half_set_cycle_overrides_rejected():
 def test_drain_batch_must_be_positive():
     with pytest.raises(ConfigError, match="DRAIN_BATCH"):
         load_config({**BASE_ENV, "DRAIN_BATCH": "0"})
+
+
+class TestTlsConfig:
+    def test_tls_disabled_by_default(self):
+        cfg = load_config(BASE_ENV)
+        assert cfg.use_tls is False
+        assert cfg.ca_path == cfg.cert_path == cfg.key_path == ""
+
+    @pytest.mark.parametrize("value", ["1", "true", "TRUE", "Yes"])
+    def test_tls_enabled_with_existing_files(self, tmp_path, value):
+        ca = tmp_path / "ca.crt"
+        cert = tmp_path / "device.crt"
+        key = tmp_path / "device.key"
+        for path in (ca, cert, key):
+            path.write_text("x")
+        cfg = load_config(
+            {
+                **BASE_ENV,
+                "MQTT_TLS": value,
+                "MQTT_CA": str(ca),
+                "MQTT_CERT": str(cert),
+                "MQTT_KEY": str(key),
+            }
+        )
+        assert cfg.use_tls is True
+        assert cfg.cert_path == str(cert)
+
+    @pytest.mark.parametrize("value", ["0", "false", "no"])
+    def test_tls_explicitly_disabled(self, value):
+        assert load_config({**BASE_ENV, "MQTT_TLS": value}).use_tls is False
+
+    def test_tls_missing_paths_rejected(self, tmp_path):
+        with pytest.raises(ConfigError, match="MQTT_CA is required"):
+            load_config({**BASE_ENV, "MQTT_TLS": "true"})
+
+    def test_tls_nonexistent_files_rejected(self, tmp_path):
+        with pytest.raises(ConfigError, match="file not found"):
+            load_config(
+                {
+                    **BASE_ENV,
+                    "MQTT_TLS": "true",
+                    "MQTT_CA": str(tmp_path / "missing-ca.crt"),
+                    "MQTT_CERT": str(tmp_path / "missing.crt"),
+                    "MQTT_KEY": str(tmp_path / "missing.key"),
+                }
+            )
+
+    def test_tls_garbage_value_rejected(self):
+        with pytest.raises(ConfigError, match="MQTT_TLS"):
+            load_config({**BASE_ENV, "MQTT_TLS": "maybe"})

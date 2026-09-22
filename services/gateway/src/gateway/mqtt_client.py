@@ -103,11 +103,16 @@ class MqttTransport:
         will_payload: str,
         on_connect: Callable[[], None] | None = None,
         keepalive_s: int = DEFAULT_KEEPALIVE_S,
+        tls_ca: str | None = None,
+        tls_cert: str | None = None,
+        tls_key: str | None = None,
     ) -> None:  # pragma: no cover - paho wiring, covered by integration suite
         self._client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=client_id)
         self._client.on_connect = self._handle_connect
         self._on_connect = on_connect
         self._client.will_set(will_topic, will_payload, qos=QOS_AT_LEAST_ONCE, retain=True)
+        if tls_ca is not None:
+            self._client.tls_set(ca_certs=tls_ca, certfile=tls_cert, keyfile=tls_key)
         self._client.connect_async(host, port, keepalive_s)
 
     def _handle_connect(self, client, userdata, flags, reason_code, properties):  # pragma: no cover

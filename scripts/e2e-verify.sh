@@ -84,8 +84,8 @@ docker update --restart=unless-stopped "$GW_ID" >/dev/null
 wait_for "gw-001 back online after restart" 90 any_device "d['gw']=='gw-001' and d['state']=='online'"
 
 step "staged rollout to 2.1.0 (canary -> waves, health-gated)"
-docker compose --profile tools run --rm ops run \
-  --api http://ingest:8080 --broker broker:1883 \
+docker compose --profile tools run --rm --build ops run \
+  --api http://ingest:8080 --broker broker:8883 \
   --target-version 2.1.0 --ack-timeout 30
 
 step "convergence: offline devices catch up via retained commands"
