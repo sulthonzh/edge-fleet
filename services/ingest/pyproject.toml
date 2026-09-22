@@ -1,0 +1,20 @@
+[project]
+name = "ingest"
+version = "0.1.0"
+description = "Fleet telemetry ingestion: validation, device registry, fleet health API"
+requires-python = ">=3.11"
+dependencies = [
+    "paho-mqtt==2.1.0",
+]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+addopts = "--cov=ingest --cov-report=term-missing --cov-fail-under=90"
