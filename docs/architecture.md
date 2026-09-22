@@ -119,11 +119,33 @@ identically on a local Docker Desktop, OrbStack, or a remote daemon over SSH.
 
 ## Deliberate simplifications (documented trade-offs)
 
-- **QoS 1 PUBACK confirmation**: the demo marks outbox records sent once the
-  connected client has enqueued them. A production-hardened version confirms
-  delivery via paho's `on_publish` callbacks before deleting from the outbox
-  (at-least-once with dedup via `seq`).
+- **Live telemetry path is fire-and-forget** — one live sample may be lost if
+  the connection drops mid-flight; the buffered/drain path is different:
+  QoS-1 PUBACK-confirmed, at-least-once (see below). Losing a single live
+  sample is accepted; losing buffered history is not.
 - **In-memory registry**: ingest keeps fleet state in memory; the natural
   extension is a time-series sink (the validation boundary already exists).
-- **Anonymous MQTT**: authn is disabled for the local demo; the mTLS upgrade
-  path is in the operations runbook.
+- **Demo CA**: certs come from `scripts/gen-certs.sh` and are baked into demo
+  images for portability (remote daemons, no bind mounts). Production
+  provisions device identity at enrollment and keeps the CA offline.
+
+## Security posture (implemented, not aspirational)
+
+- Broker requires client certificates (`require_certificate`); the cert CN
+  becomes the MQTT username (`use_identity_as_username`).
+- Per-device ACL: `pattern readwrite fleet/%u/#` — each gateway is confined to
+  its own topic prefix. Cross-device delivery is blocked at the broker
+  (verified: a gateway subscribed to a neighbor's topic receives nothing).
+- `ingest` may only read; the rollout `ops` identity may only write
+  `fleet/+/cmd/update` and read `fleet/+/evt/update_ack` — a compromised
+  operator host cannot read fleet telemetry.
+- The plain MQTT listener is bound to loopback inside the broker container
+  and exists solely for the container healthcheck.
+
+## Delivery guarantees
+
+| Path | Guarantee | Mechanism |
+|---|---|---|
+| Buffered drain | at-least-once | outbox rows deleted only on broker PUBACK (`on_publish` → mid → record ids); on disconnect unacked rows re-send in a later window |
+| Dedup / loss visibility | per-device `gap_count` / `dup_count` | monotonic `seq` tracked by ingest across restarts (persisted in the gateway outbox) |
+| Update commands | exactly-once effect | retained + idempotent apply (same version → `noop`) |

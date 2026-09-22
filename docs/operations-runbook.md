@@ -75,15 +75,14 @@ offline windows, and zero `failed`. Any `failed` halts later waves by design.
 
 ## Hardening path (beyond the demo)
 
-| Area | Demo state | Production step |
+| Area | State | Notes |
 |---|---|---|
-| MQTT authn | `allow_anonymous true` | mTLS: client certs per gateway; broker `require_certificate true`, per-device CN mapped to topic ACLs (`fleet/{gw}/#` read-write only for its own prefix — a compromised gateway cannot spoof the fleet) |
-| Gateway→broker identity | client id only | cert + client id binding; ACL enforcement |
-| Update payload | plain JSON version | signed manifest (image digest + version), gateway verifies signature before `applied` ack |
-| Outbox delivery | mark-sent on enqueue | confirm via `on_publish` (QoS 1 PUBACK) before delete; `seq` dedup on ingest |
+| MQTT authn/authz | **mTLS + per-device ACLs (implemented)** | demo CA via `make certs` (`scripts/gen-certs.sh`); broker `require_certificate` + `use_identity_as_username`; a gateway can only touch `fleet/<its-id>/#` — cross-device delivery verified blocked (0 foreign deliveries in probe); plain listener is loopback-only for the container healthcheck |
+| Update payload | plain JSON version | next: signed manifest (image digest + version), gateway verifies before `applied` ack |
+| Delivery semantics | **QoS 1 PUBACK-confirmed (implemented)** | outbox rows delete only on broker ack; unacked rows re-send after reconnect; ingest exposes `gap_count`/`dup_count` per device |
 | Fleet state | in-memory | time-series sink behind the existing validation boundary |
 | Rollout gating | ack/error only | add post-wave health SLO (error rate / heartbeat freshness) before next wave |
-| Secrets | none present | never bake credentials into images; inject via orchestrator secrets |
+| Secrets | demo keys baked into demo images | production: provision per-device at enrollment, keep the CA offline, never ship private keys in registry images |
 
 ## Backup / restore of edge state
 

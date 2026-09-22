@@ -122,7 +122,9 @@ class MqttTransport:
         if not reason_code.is_failure and self._on_connect is not None:
             self._on_connect()
 
-    def _handle_publish(self, client, userdata, mid):  # pragma: no cover
+    def _handle_publish(self, client, userdata, mid, *extra):  # pragma: no cover
+        # paho v2 passes (client, userdata, mid) on MQTTv3.1.1 and
+        # (client, userdata, mid, reason_code, properties) on v5.
         if self._on_publish is not None:
             self._on_publish(mid)
 
