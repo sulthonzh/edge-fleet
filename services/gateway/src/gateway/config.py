@@ -28,6 +28,8 @@ class GatewayConfig:
     ca_path: str = ""
     cert_path: str = ""
     key_path: str = ""
+    modbus_host: str = ""
+    modbus_port: int = 502
 
 
 _TRUTHY = {"1", "true", "yes"}
@@ -131,4 +133,6 @@ def load_config(env: dict[str, str] | None = None) -> GatewayConfig:
         ca_path=ca_path,
         cert_path=cert_path,
         key_path=key_path,
+        modbus_host=_require_str(env, "MODBUS_HOST", ""),
+        modbus_port=_require_int(env, "MODBUS_PORT", 502),
     )

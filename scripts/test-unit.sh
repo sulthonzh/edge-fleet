@@ -18,6 +18,9 @@ run_suite() {
 if [[ "${SUITE}" == "gateway" || "${SUITE}" == "all" ]]; then
   run_suite "${ROOT}/services/gateway" gateway
 fi
+if [[ "${SUITE}" == "plc" || "${SUITE}" == "all" ]]; then
+  run_suite "${ROOT}/services/plc" plc "pymodbus==3.8.6" || status=1
+fi
 if [[ "${SUITE}" == "ingest" || "${SUITE}" == "all" ]]; then
   run_suite "${ROOT}/services/ingest" ingest
 fi

@@ -24,6 +24,7 @@ from typing import Protocol
 from gateway.buffer import TelemetryBuffer
 from gateway.config import GatewayConfig
 from gateway.connectivity import is_online
+from gateway.sensors import ModbusSensorReader, SensorReader, SimSensorReader
 from gateway.mqtt_client import (
     MqttTransport,
     parse_json_payload,
@@ -85,13 +86,20 @@ class DeviceLoop:
         transport_factory: TransportFactory,
         clock: Callable[[], float] = time.time,
         heartbeat_path: str | None = None,
+        sensor_reader: SensorReader | None = None,
     ) -> None:
         self._config = config
         self._buffer = buffer
         self._transport_factory = transport_factory
         self._clock = clock
         self._heartbeat_path = heartbeat_path
-        self._rng = random.Random(f"sensors-{config.gateway_id}")
+        self._sensor_fallback = SimSensorReader(config.gateway_id)
+        if sensor_reader is not None:
+            self._sensor_reader: SensorReader = sensor_reader
+        elif config.modbus_host:
+            self._sensor_reader = ModbusSensorReader(config.modbus_host, config.modbus_port)
+        else:
+            self._sensor_reader = self._sensor_fallback
         self._transport: Transport | None = None
         self._fw_lock = threading.Lock()
         # QoS 1 at-least-once contract: outbox rows are deleted only on broker
@@ -117,11 +125,7 @@ class DeviceLoop:
         return self._transport
 
     def _read_sensors(self) -> dict[str, float]:
-        return {
-            "temp_c": round(self._rng.uniform(18.0, 85.0), 2),
-            "vibration_mm_s": round(self._rng.uniform(0.0, 12.0), 2),
-            "power_w": round(self._rng.uniform(40.0, 400.0), 1),
-        }
+        return self._sensor_reader.read() or self._sensor_fallback.read()
 
     def _make_transport(self) -> Transport:
         def _on_connect() -> None:

@@ -83,6 +83,10 @@ services:
       - gw-buffer-2:/data
     healthcheck: *gateway-healthcheck
 
+  plc-sim:
+    build: ./services/plc
+    restart: unless-stopped
+
   gw-003:
     build:
       <<: *gateway-build
@@ -92,12 +96,15 @@ services:
     depends_on:
       broker:
         condition: service_healthy
+      plc-sim:
+        condition: service_started
     environment:
       <<: *gateway-env
       GATEWAY_ID: gw-003
       CONNECTIVITY_PROFILE: flaky
       PROFILE_ONLINE_S: "40"
       PROFILE_OFFLINE_S: "20"
+      MODBUS_HOST: plc-sim
     volumes:
       - gw-buffer-3:/data
     healthcheck: *gateway-healthcheck

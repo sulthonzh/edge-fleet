@@ -1,0 +1,20 @@
+[project]
+name = "plc-sim"
+version = "0.1.0"
+description = "Modbus TCP PLC simulator: industrial sensor registers for the factory-floor gateway"
+requires-python = ">=3.11"
+dependencies = [
+    "pymodbus==3.8.6",
+]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+addopts = "--cov=plc_sim --cov-report=term-missing --cov-fail-under=90"
