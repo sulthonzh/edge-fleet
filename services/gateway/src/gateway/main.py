@@ -45,7 +45,7 @@ class Transport(Protocol):
     def start(self) -> None: ...
     def stop(self) -> None: ...
     def is_connected(self) -> bool: ...
-    def publish(self, topic: str, payload: str, qos: int = 1, retain: bool = False) -> bool: ...
+    def publish(self, topic: str, payload: str, qos: int = 1, retain: bool = False) -> int | None: ...
     def subscribe(self, topic: str, callback: Callable[[str, str], None]) -> None: ...
 
 
@@ -94,6 +94,11 @@ class DeviceLoop:
         self._rng = random.Random(f"sensors-{config.gateway_id}")
         self._transport: Transport | None = None
         self._fw_lock = threading.Lock()
+        # QoS 1 at-least-once contract: outbox rows are deleted only on broker
+        # PUBACK (_on_puback); on disconnect the map is dropped so unacked
+        # rows re-send in a later drain (consumers dedup via seq).
+        self._inflight: dict[int, list[int]] = {}
+        self._inflight_lock = threading.Lock()
         persisted_fw = buffer.get_meta("fw")
         self._firmware = persisted_fw if persisted_fw is not None else config.firmware_version
         self._seq = int(buffer.get_meta("seq", "0") or "0")
@@ -131,16 +136,22 @@ class DeviceLoop:
                 update_command_topic(self._config.gateway_id), self._on_update_command
             )
 
-        transport = self._transport_factory(on_connect=_on_connect)
+        transport = self._transport_factory(on_connect=_on_connect, on_publish=self._on_puback)
         self._transport = transport
         transport.start()
         return transport
 
-    def _transport_publish(self, topic: str, payload: str, retain: bool = False) -> bool:
+    def _on_puback(self, mid: int) -> None:
+        with self._inflight_lock:
+            record_ids = self._inflight.pop(mid, None)
+        if record_ids:
+            self._buffer.mark_sent(record_ids)
+
+    def _transport_publish(self, topic: str, payload: str, retain: bool = False) -> int | None:
         transport = self._transport
         if transport is None:
-            return False
-        return bool(transport.publish(topic, payload, retain=retain))
+            return None
+        return transport.publish(topic, payload, retain=retain)
 
     def _transport_subscribe(self, topic: str, callback: Callable[[str, str], None]) -> None:
         if self._transport is not None:
@@ -217,6 +228,8 @@ class DeviceLoop:
             )
             self._transport.stop()
             self._transport = None
+            with self._inflight_lock:
+                self._inflight.clear()
             report.transition = "offline"
             log.info("connectivity: offline (scheduled window)")
 
@@ -245,10 +258,21 @@ class DeviceLoop:
         if backlog == 0:
             return 0, 0, None
         oldest_age_s = self._buffer.oldest_age_s(now)
-        batch = self._buffer.next_batch(self._config.drain_batch)
+        with self._inflight_lock:
+            inflight_ids = {rid for ids in self._inflight.values() for rid in ids}
+        candidates = [
+            record
+            for record in self._buffer.next_batch(backlog)
+            if record.id not in inflight_ids
+        ]
+        batch = candidates[: self._config.drain_batch]
+        if not batch:
+            return 0, backlog, oldest_age_s
         for record in batch:
-            self._transport_publish(record.topic, record.payload)
-        self._buffer.mark_sent([record.id for record in batch])
+            mid = self._transport_publish(record.topic, record.payload)
+            if mid is not None:
+                with self._inflight_lock:
+                    self._inflight.setdefault(mid, []).append(record.id)
         remaining = backlog - len(batch)
         self._transport_publish(
             reconciled_topic(self._config.gateway_id),
@@ -270,7 +294,7 @@ class DeviceLoop:
 
 
 def build_transport_factory(config: GatewayConfig) -> TransportFactory:
-    def factory(on_connect: Callable[[], None]) -> Transport:
+    def factory(on_connect: Callable[[], None], on_publish: Callable[[int], None]) -> Transport:
         return MqttTransport(  # pragma: no cover - thin wiring
             host=config.broker_host,
             port=config.broker_port,
@@ -278,6 +302,7 @@ def build_transport_factory(config: GatewayConfig) -> TransportFactory:
             will_topic=status_topic(config.gateway_id),
             will_payload=status_payload(config.gateway_id, "offline", "", reason="crash"),
             on_connect=on_connect,
+            on_publish=on_publish,
             tls_ca=config.ca_path or None,
             tls_cert=config.cert_path or None,
             tls_key=config.key_path or None,

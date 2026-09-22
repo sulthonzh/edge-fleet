@@ -102,6 +102,7 @@ class MqttTransport:
         will_topic: str,
         will_payload: str,
         on_connect: Callable[[], None] | None = None,
+        on_publish: Callable[[int], None] | None = None,
         keepalive_s: int = DEFAULT_KEEPALIVE_S,
         tls_ca: str | None = None,
         tls_cert: str | None = None,
@@ -109,7 +110,9 @@ class MqttTransport:
     ) -> None:  # pragma: no cover - paho wiring, covered by integration suite
         self._client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=client_id)
         self._client.on_connect = self._handle_connect
+        self._client.on_publish = self._handle_publish
         self._on_connect = on_connect
+        self._on_publish = on_publish
         self._client.will_set(will_topic, will_payload, qos=QOS_AT_LEAST_ONCE, retain=True)
         if tls_ca is not None:
             self._client.tls_set(ca_certs=tls_ca, certfile=tls_cert, keyfile=tls_key)
@@ -118,6 +121,10 @@ class MqttTransport:
     def _handle_connect(self, client, userdata, flags, reason_code, properties):  # pragma: no cover
         if not reason_code.is_failure and self._on_connect is not None:
             self._on_connect()
+
+    def _handle_publish(self, client, userdata, mid):  # pragma: no cover
+        if self._on_publish is not None:
+            self._on_publish(mid)
 
     def start(self) -> None:  # pragma: no cover
         self._client.loop_start()
@@ -131,9 +138,11 @@ class MqttTransport:
 
     def publish(
         self, topic: str, payload: str, qos: int = QOS_AT_LEAST_ONCE, retain: bool = False
-    ) -> bool:  # pragma: no cover
+    ) -> int | None:  # pragma: no cover
+        """Enqueue a publish; returns the message id used for PUBACK matching,
+        or None when the client could not accept the message."""
         info = self._client.publish(topic, payload, qos=qos, retain=retain)
-        return info.rc == mqtt.MQTT_ERR_SUCCESS
+        return info.mid if info.rc == mqtt.MQTT_ERR_SUCCESS else None
 
     def subscribe(self, topic: str, callback: Callable[[str, str], None]) -> None:  # pragma: no cover
         def _route(client, userdata, message):

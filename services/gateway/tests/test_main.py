@@ -20,12 +20,15 @@ GW = "gw-test"
 
 
 class FakeTransport:
-    def __init__(self, on_connect=None, publish_ok=True):
+    def __init__(self, on_connect=None, on_publish=None, publish_ok=True):
         self.connected = False
         self.on_connect = on_connect
+        self.on_publish = on_publish
         self.publish_ok = publish_ok
-        self.published: list[tuple[str, str, bool]] = []
+        self.published: list[tuple[str, str, bool, int]] = []
         self.subscriptions: dict[str, Callable[[str, str], None]] = {}
+        self._next_mid = 0
+        self._unacked: list[int] = []
 
     def start(self):
         self.connected = True
@@ -39,8 +42,13 @@ class FakeTransport:
         return self.connected
 
     def publish(self, topic, payload, qos=1, retain=False):
-        self.published.append((topic, payload, retain))
-        return self.publish_ok
+        if not self.publish_ok:
+            return None
+        self._next_mid += 1
+        mid = self._next_mid
+        self.published.append((topic, payload, retain, mid))
+        self._unacked.append(mid)
+        return mid
 
     def subscribe(self, topic, callback):
         self.subscriptions[topic] = callback
@@ -49,7 +57,27 @@ class FakeTransport:
         self.subscriptions[topic](topic, payload)
 
     def published_on(self, topic):
-        return [payload for (t, payload, _) in self.published if t == topic]
+        return [payload for (t, payload, _, _) in self.published if t == topic]
+
+    def mids_on(self, topic):
+        return [mid for (t, _, _, mid) in self.published if t == topic]
+
+    def payloads_of(self, payload):
+        return [p for (_, p, _, _) in self.published if p == payload]
+
+    @property
+    def unacked_mids(self):
+        return list(self._unacked)
+
+    def ack(self, mid):
+        """Simulate the broker's PUBACK for one message."""
+        self._unacked.remove(mid)
+        if self.on_publish is not None:
+            self.on_publish(mid)
+
+    def ack_all(self):
+        while self._unacked:
+            self.ack(self._unacked[0])
 
 
 class FakeClock:
@@ -83,8 +111,10 @@ def make_config(tmp_path, **overrides: Any) -> GatewayConfig:
 def make_loop(config, clock, publish_ok=True):
     holder = {}
 
-    def factory(on_connect=None):
-        holder["transport"] = FakeTransport(on_connect=on_connect, publish_ok=publish_ok)
+    def factory(on_connect=None, on_publish=None):
+        holder["transport"] = FakeTransport(
+            on_connect=on_connect, on_publish=on_publish, publish_ok=publish_ok
+        )
         return holder["transport"]
 
     buffer = TelemetryBuffer(config.buffer_path)
@@ -187,9 +217,9 @@ class TestDrainAndReconciliation:
         assert report.transition == "online"
         assert report.drained == 2
         assert report.remaining == 0
-        assert buffer.pending_count() == 0
-
         transport = holder["transport"]
+        transport.ack_all()
+        assert buffer.pending_count() == 0
         published = [
             json.loads(p) for p in transport.published_on(telemetry_topic(GW))
         ]
@@ -206,7 +236,7 @@ class TestDrainAndReconciliation:
         off = phase_offset(GW)
         config = make_config(tmp_path, online_s=10, offline_s=10, drain_batch=2)
         clock = FakeClock(0.0)
-        loop, buffer, _ = make_loop(config, clock)
+        loop, buffer, holder = make_loop(config, clock)
 
         offline_times = [10 - off + i for i in range(5)]
         self._buffer_while_offline(loop, clock, offline_times)
@@ -216,18 +246,90 @@ class TestDrainAndReconciliation:
         first = loop.tick()
         assert first.drained == 2
         assert first.remaining == 3
+        holder["transport"].ack_all()
         assert buffer.pending_count() == 3
 
         clock.t = 26 - off
         second = loop.tick()
         assert second.drained == 2
         assert second.remaining == 1
+        holder["transport"].ack_all()
 
         clock.t = 27 - off
         third = loop.tick()
         assert third.drained == 1
         assert third.remaining == 0
+        holder["transport"].ack_all()
         assert buffer.pending_count() == 0
+
+
+class TestPubackConfirmedDrain:
+    """QoS 1 at-least-once: outbox rows survive until the broker PUBACKs."""
+
+    def _loop_with_backlog(self, tmp_path, count):
+        off = phase_offset(GW)
+        config = make_config(tmp_path, online_s=10, offline_s=10)
+        clock = FakeClock(0.0)
+        loop, buffer, holder = make_loop(config, clock)
+        for i in range(count):
+            clock.t = 10 - off + i
+            loop.tick()
+        assert buffer.pending_count() == count
+        return loop, buffer, holder, clock, off
+
+    def test_rows_survive_until_acked(self, tmp_path):
+        loop, buffer, holder, clock, off = self._loop_with_backlog(tmp_path, 2)
+        clock.t = 25 - off
+        report = loop.tick()
+        assert report.drained == 2
+        transport = holder["transport"]
+        assert len(transport.unacked_mids) >= 2
+        assert buffer.pending_count() == 2
+        transport.ack_all()
+        assert buffer.pending_count() == 0
+
+    def test_partial_ack_deletes_only_acked_rows(self, tmp_path):
+        loop, buffer, holder, clock, off = self._loop_with_backlog(tmp_path, 2)
+        clock.t = 25 - off
+        loop.tick()
+        transport = holder["transport"]
+        # wire order on connect: retained status, live telemetry, then the two
+        # buffered records — the drained backlog is the last two telemetry mids
+        buffered_mids = transport.mids_on(telemetry_topic(GW))[-2:]
+        transport.ack(buffered_mids[0])
+        assert buffer.pending_count() == 1
+        transport.ack_all()
+        assert buffer.pending_count() == 0
+
+    def test_unacked_rows_resent_after_offline_cycle(self, tmp_path):
+        loop, buffer, holder, clock, off = self._loop_with_backlog(tmp_path, 1)
+        clock.t = 25 - off
+        loop.tick()
+        first_transport = holder["transport"]
+        stale_payload = first_transport.published_on(telemetry_topic(GW))[-1]
+        assert len(first_transport.payloads_of(stale_payload)) == 1
+
+        clock.t = 30 - off
+        loop.tick()
+        clock.t = 45 - off
+        report = loop.tick()
+        # the offline tick buffered its own live message too, so the drain
+        # carries the stale record plus the newer one
+        assert report.drained == 2
+        second_transport = holder["transport"]
+        assert second_transport is not first_transport
+        assert len(second_transport.payloads_of(stale_payload)) == 1
+
+    def test_inflight_rows_not_resent_while_awaiting_ack(self, tmp_path):
+        loop, buffer, holder, clock, off = self._loop_with_backlog(tmp_path, 1)
+        clock.t = 25 - off
+        loop.tick()
+        transport = holder["transport"]
+        stale_payload = transport.published_on(telemetry_topic(GW))[0]
+        clock.t = 26 - off
+        report = loop.tick()
+        assert report.drained == 0
+        assert len(transport.payloads_of(stale_payload)) == 1
 
 
 class TestPersistence:
