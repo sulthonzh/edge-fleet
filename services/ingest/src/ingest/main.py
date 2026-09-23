@@ -42,7 +42,16 @@ def main() -> None:  # pragma: no cover - entrypoint wiring
         m.topic, m.payload.decode("utf-8", errors="replace")
     )
     client.on_connect = lambda c, u, f, rc, props: c.subscribe("fleet/+/#", qos=1)
-    client.connect(broker_host, broker_port, keepalive=30)
+    while True:
+        try:
+            client.connect(broker_host, broker_port, keepalive=30)
+            break
+        except OSError as exc:
+            # the broker may not be listening yet (co-scheduled start) or may
+            # be restarting; ingest must wait, not crash
+            log.warning("broker %s:%s not reachable (%s); retrying in 5s",
+                        broker_host, broker_port, exc)
+            time.sleep(5)
     client.loop_forever()
 
 

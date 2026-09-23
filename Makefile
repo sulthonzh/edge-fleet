@@ -1,4 +1,4 @@
-.PHONY: certs build up down logs ps test-unit e2e fleet rollout demo clean
+.PHONY: certs build up down logs ps test-unit e2e fleet rollout demo ui build-arm clean
 
 certs:
 	bash scripts/gen-certs.sh
@@ -27,6 +27,16 @@ fleet:
 
 rollout:
 	docker compose --profile tools run --rm --build ops run --api http://ingest:8080 --broker broker:8883 --target-version ${VERSION:-2.1.0} --ack-timeout ${ACK_TIMEOUT:-30}
+
+ui:
+	docker compose --profile ui up -d portainer
+	@echo "Portainer CE: https://localhost:$$(docker compose port portainer 9443 2>/dev/null || echo 19443)"
+
+# ARM64 build of the gateway image (edge devices are often ARM).
+# One-time prerequisite for amd64 build hosts:
+#   docker run --privileged --rm tonistiigi/binfmt --install arm64
+build-arm:
+	docker buildx build --platform linux/arm64 -t edge-fleet-gateway:arm64 services/gateway
 
 e2e:
 	scripts/e2e-verify.sh
