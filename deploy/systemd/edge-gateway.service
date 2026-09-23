@@ -1,0 +1,58 @@
+# systemd unit for running an edge gateway container on a real device host.
+#
+# Real edge gateways are Linux boxes managed by systemd, not by an orchestrator
+# API. This unit gives the container the same guarantees our compose/compose
+# profiles provide in the lab:
+#   - restart on failure with backoff (unreachable broker, crashed loop)
+#   - journald logging (journalctl -u edge-gateway)
+#   - starts only after docker and the network are up
+#   - the device identity comes from /etc/edge-fleet/gateway-id so one image
+#     serves the whole fleet
+#
+# Install:
+#   sudo cp deploy/systemd/edge-gateway.service /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now edge-gateway
+#
+# The gateway reads its per-device certificate from /etc/edge-fleet/certs
+# (provisioned at enrollment — see docs/operations-runbook.md).
+
+[Unit]
+Description=Edge fleet gateway container
+Documentation=file:///opt/edge-fleet/docs/architecture.md
+Requires=docker.service
+After=docker.service network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=10
+
+[Service]
+Type=simple
+EnvironmentFile=-/etc/edge-fleet/gateway.env
+# gateway.env must define GATEWAY_ID (and optionally MODBUS_HOST, profile)
+ExecStartPre=/bin/sh -c 'grep -q ^GATEWAY_ID= /etc/edge-fleet/gateway.env && test -f /etc/edge-fleet/certs/device.crt'
+ExecStart=/usr/bin/docker run --rm \
+  --name edge-gateway \
+  --hostname %H \
+  --volume /etc/edge-fleet/certs:/certs:ro \
+  --volume /var/lib/edge-fleet:/data \
+  --env BROKER_HOST=${BROKER_HOST} \
+  --env BROKER_PORT=8883 \
+  --env MQTT_TLS=true \
+  --env MQTT_CA=/certs/ca.crt \
+  --env MQTT_CERT=/certs/device.crt \
+  --env MQTT_KEY=/certs/device.key \
+  --env BUFFER_PATH=/data/outbox.db \
+  --env-file /etc/edge-fleet/gateway.env \
+  ${GATEWAY_IMAGE:-edge-fleet-gateway:latest}
+ExecStop=-/usr/bin/docker stop --time 20 edge-gateway
+Restart=on-failure
+RestartSec=5
+TimeoutStartSec=60
+TimeoutStopSec=30
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=edge-gateway
+
+[Install]
+WantedBy=multi-user.target

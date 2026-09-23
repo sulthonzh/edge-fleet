@@ -1,0 +1,92 @@
+# Docker Swarm deployment for the edge fleet.
+#
+#   docker swarm init                        # single-node lab swarm
+#   docker stack deploy -c deploy/swarm/edge-fleet.yml edge_fleet
+#   docker stack services edge_fleet
+#   docker stack rm edge_fleet
+#
+# Differences from docker-compose.yml (the reference deployment):
+# - gateway identity is per-NODE, not per-replica: each edge host carries
+#   its own /run/edge-fleet/gateway.env (GATEWAY_ID, profile) and its own
+#   cert pair at /run/edge-fleet/certs, provisioned at enrollment — one
+#   image serves the whole fleet
+# - update_config turns stack updates into staged rollouts: 25% at a time,
+#   with a 30s observation delay and failure rollback (swarm-native
+#   equivalent of deploy/rollout.py's health-gated waves)
+# - placement preference spreads gateways across nodes (edge sites)
+#
+# Requires images in a registry reachable by swarm nodes; on a single-node
+# lab swarm the locally built edge-fleet-* images work as-is.
+version: "3.9"
+
+services:
+  broker:
+    image: edge-fleet-broker:latest
+    networks: [fleet]
+    volumes: [broker-data:/mosquitto/data]
+    healthcheck:
+      test: ["CMD-SHELL", "mosquitto_pub -h 127.0.0.1 -p 1883 -t health -m ok -q 1"]
+      interval: 5s
+      retries: 12
+
+  ingest:
+    image: edge-fleet-ingest:latest
+    networks: [fleet]
+    environment:
+      BROKER_HOST: broker
+      BROKER_PORT: "8883"
+      MQTT_TLS: "true"
+      MQTT_CA: /certs/ca.crt
+      MQTT_CERT: /certs/ingest.crt
+      MQTT_KEY: /certs/ingest.key
+    volumes:
+      - /run/edge-fleet/certs:/certs:ro
+    ports:
+      - target: 8080
+        published: 18080
+    deploy:
+      replicas: 1
+      restart_policy:
+        condition: any
+
+  gateway:
+    image: edge-fleet-gateway:latest
+    networks: [fleet]
+    env_file: /run/edge-fleet/gateway.env
+    environment:
+      BROKER_HOST: broker
+      BROKER_PORT: "8883"
+      MQTT_TLS: "true"
+      MQTT_CA: /certs/ca.crt
+      MQTT_CERT: /certs/device.crt
+      MQTT_KEY: /certs/device.key
+      TELEMETRY_INTERVAL_S: "2"
+      BUFFER_PATH: /data/outbox.db
+      HEARTBEAT_PATH: /tmp/gateway-heartbeat
+    volumes:
+      - /run/edge-fleet/certs:/certs:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os,time,sys; sys.exit(0 if time.time()-os.path.getmtime('/tmp/gateway-heartbeat')<30 else 1)"]
+      interval: 15s
+      retries: 4
+      start_period: 10s
+    deploy:
+      replicas: 5
+      update_config:
+        parallelism: 1          # canary first
+        delay: 30s              # observation window between waves
+        order: stop-first
+        failure_action: rollback
+      restart_policy:
+        condition: any
+      placement:
+        preferences:
+          - spread: node.labels.edge_site
+
+networks:
+  fleet:
+    driver: overlay
+    attachable: true
+
+volumes:
+  broker-data:

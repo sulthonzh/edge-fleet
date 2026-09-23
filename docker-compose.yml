@@ -147,6 +147,26 @@ services:
       - gw-buffer-5:/data
     healthcheck: *gateway-healthcheck
 
+  edge-proxy:
+    build: ./services/edge-proxy
+    restart: unless-stopped
+    depends_on:
+      ingest:
+        condition: service_healthy
+    ports:
+      - "${EDGE_PROXY_PORT:-18090}:8080"
+
+  portainer:
+    image: portainer/portainer-ce:2.21.4
+    profiles: ["ui"]
+    restart: unless-stopped
+    command: -H unix:///var/run/docker.sock
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - portainer-data:/data
+    ports:
+      - "${PORTAINER_PORT:-19443}:9443"
+
   ops:
     build: ./deploy
     profiles: ["tools"]
@@ -163,6 +183,7 @@ services:
 
 volumes:
   broker-data:
+  portainer-data:
   gw-buffer-1:
   gw-buffer-2:
   gw-buffer-3:
