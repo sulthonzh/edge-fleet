@@ -1,0 +1,22 @@
+limit_req_zone $binary_remote_addr zone=edge_api:10m rate=10r/s;
+
+server {
+    listen 8080;
+
+    # Edge uplinks are constrained; this API is for operators only.
+    location /api/ {
+        limit_req zone=edge_api burst=20 nodelay;
+        proxy_pass ${INGEST_UPSTREAM};
+        proxy_set_header X-Edge-Proxy edge-proxy;
+    }
+
+    location = /health {
+        proxy_pass ${INGEST_UPSTREAM}/health;
+        access_log off;
+    }
+
+    location / {
+        return 404 '{"error": "edge api only"}';
+        add_header Content-Type application/json;
+    }
+}

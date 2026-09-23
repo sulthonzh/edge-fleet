@@ -84,6 +84,44 @@ offline windows, and zero `failed`. Any `failed` halts later waves by design.
 | Rollout gating | ack/error only | add post-wave health SLO (error rate / heartbeat freshness) before next wave |
 | Secrets | demo keys baked into demo images | production: provision per-device at enrollment, keep the CA offline, never ship private keys in registry images |
 
+## Deployment targets (one codebase, five delivery paths)
+
+| Target | Entry point | Notes |
+|---|---|---|
+| Compose (reference) | `make up` | e2e-verified |
+| Portainer | `make ui` → CE on :19443 | manage the compose stack through Portainer; Edge Agent pattern below |
+| Docker Swarm | `docker stack deploy -c deploy/swarm/edge-fleet.yml edge_fleet` | staged updates + rollback via `update_config` |
+| Nomad | `deploy/nomad/*.hcl` (see `docs/nomad.md`) | live-verified incl. staged rollout |
+| systemd (bare device) | `deploy/systemd/edge-gateway.service` | for hosts without an orchestrator |
+
+### Portainer in the real fleet
+
+The demo runs Portainer CE against the stack's docker socket. In production
+the pattern inverts per site: each edge host runs the **Portainer Edge Agent**
+(enrolled via `EDGE_ID`/`EDGE_KEY`), pulling home over the WAN — the operator
+manages all sites from one Portainer server, and **Portainer Edge Groups +
+Staged Deployments** provide the same wave/abort semantics as
+`deploy/rollout.py`, executed through the Portainer API instead of MQTT.
+Mapping: our canary wave = Portainer staging environment; `error`-ack abort =
+failing healthcheck pausing the deployment; deferred catch-up = devices that
+were offline receive the update when they reconnect.
+
+### Management-plane VPN (WireGuard hub-spoke)
+
+Edge hosts sit behind NAT/cellular; the broker, ingest and Portainer Edge
+Agents need a management plane that tolerates it:
+
+```ini
+# hub: wg0.conf — one peer per edge site; AllowedIPs per site subnet
+[Interface] Address = 10.8.0.1/24 ListenPort = 51820 PrivateKey = <hub>
+[Peer]  # edge site gw-003 (factory floor)
+PublicKey = <site> AllowedIPs = 10.8.0.3/32 PersistentKeepalive = 25
+```
+
+Spoke peers use `PersistentKeepalive = 25` so NAT mappings survive — the same
+trick as MQTT keepalive, one layer down. Broker mTLS rides inside the tunnel;
+the tunnel is transport, the certs are identity.
+
 ## Backup / restore of edge state
 
 The gateway's entire durable state is one SQLite file (`/data/outbox.db`,

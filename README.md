@@ -69,6 +69,15 @@ The e2e suite (`make e2e`) proves, against the running stack:
   offline devices defer and converge via retained commands (measured: full
   fleet on the new version 21 s after rollout end)
 
+## Deployment targets
+
+One codebase, five delivery paths — compose (reference, e2e-verified),
+**Portainer CE** (`make ui`), **Docker Swarm** (`deploy/swarm/`), **Nomad**
+(`deploy/nomad/`, live-verified including a staged rollout — see
+[docs/nomad.md](docs/nomad.md)), and **systemd** for bare device hosts
+(`deploy/systemd/`). Full mapping in
+[docs/requirements-coverage.md](docs/requirements-coverage.md).
+
 ## Layout
 
 - `services/gateway` — edge gateway simulator: connectivity model, store-and-forward outbox, QoS-1 MQTT, update agent
