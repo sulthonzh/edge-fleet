@@ -31,6 +31,14 @@ class FleetApi:
                 if self.path == "/health":
                     body = {"status": "ok"}
                     self._write(200, body)
+                elif self.path == "/metrics":
+                    body = api._metrics_text()
+                    payload = body.encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/plain; version=0.0.4")
+                    self.send_header("Content-Length", str(len(payload)))
+                    self.end_headers()
+                    self.wfile.write(payload)
                 elif self.path == "/api/fleet":
                     body = api._fleet_snapshot()
                     self._write(200, body)
@@ -74,6 +82,31 @@ class FleetApi:
 
     def _device(self, gateway_id: str) -> dict | None:
         return self._registry.device(gateway_id, self._clock())
+
+    def _metrics_text(self) -> str:
+        now = self._clock()
+        snapshot = self._registry.snapshot(now)
+        lines = []
+        for state, count in sorted(self._by_state(snapshot).items()):
+            lines.append(f'edgefleet_devices{{state="{state}"}} {count}')
+        stats = self._handler.stats
+        lines.append(f'edgefleet_ingest_messages_total{{kind="processed"}} {stats["processed"]}')
+        lines.append(f'edgefleet_ingest_messages_total{{kind="dropped"}} {stats["dropped"]}')
+        for device in snapshot:
+            gw = device["gw"]
+            lines.append(f'edgefleet_device_telemetry_total{{gw="{gw}"}} {device["telemetry_count"]}')
+            lines.append(f'edgefleet_device_seq_gaps_total{{gw="{gw}"}} {device["gap_count"]}')
+            lines.append(f'edgefleet_device_seq_dups_total{{gw="{gw}"}} {device["dup_count"]}')
+            age = now - device["last_seen_ts"] if device["last_seen_ts"] else -1.0
+            lines.append(f'edgefleet_device_last_seen_age_seconds{{gw="{gw}"}} {round(max(age, 0.0), 3)}')
+        return "\n".join(lines) + "\n"
+
+    @staticmethod
+    def _by_state(snapshot: list[dict]) -> dict[str, int]:
+        by_state: dict[str, int] = {}
+        for device in snapshot:
+            by_state[device["state"]] = by_state.get(device["state"], 0) + 1
+        return by_state
 
     @property
     def port(self) -> int:

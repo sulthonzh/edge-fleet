@@ -33,6 +33,9 @@ services:
       MQTT_KEY: /certs/ingest.key
       API_PORT: "8080"
       STALE_AFTER_S: "30"
+      PERSIST_PATH: /data/registry.db
+    volumes:
+      - ingest-data:/data
     ports:
       - "${INGEST_PORT:-18080}:8080"
 
@@ -155,6 +158,16 @@ services:
       - gw-buffer-5:/data
     healthcheck: *gateway-healthcheck
 
+  prometheus:
+    build: ./services/prometheus
+    profiles: ["obs"]
+    restart: unless-stopped
+    depends_on:
+      ingest:
+        condition: service_started
+    ports:
+      - "${PROMETHEUS_PORT:-19090}:9090"
+
   edge-proxy:
     build: ./services/edge-proxy
     restart: unless-stopped
@@ -191,6 +204,7 @@ services:
 
 volumes:
   broker-data:
+  ingest-data:
   portainer-data:
   gw-buffer-1:
   gw-buffer-2:

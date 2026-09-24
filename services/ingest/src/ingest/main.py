@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
+import time
 
 from ingest.api import FleetApi
 from ingest.handler import IngestHandler
@@ -16,8 +17,6 @@ def main() -> None:  # pragma: no cover - entrypoint wiring
     logging.basicConfig(
         level=os.environ.get("LOG_LEVEL", "INFO"), format="%(asctime)s %(levelname)s %(message)s"
     )
-    import time
-
     import paho.mqtt.client as mqtt
 
     broker_host = os.environ.get("BROKER_HOST", "localhost")
@@ -25,7 +24,17 @@ def main() -> None:  # pragma: no cover - entrypoint wiring
     api_port = int(os.environ.get("API_PORT", "8080"))
     stale_after_s = float(os.environ.get("STALE_AFTER_S", "30"))
 
-    registry = DeviceRegistry(stale_after_s=stale_after_s)
+    persist_path = os.environ.get("PERSIST_PATH", "")
+    store = None
+    if persist_path:
+        from ingest.store import DeviceStore
+
+        store = DeviceStore(persist_path)
+    registry = DeviceRegistry(stale_after_s=stale_after_s, on_change=store.upsert if store else None)
+    if store is not None:
+        for row in store.load_all():
+            registry.load_row(row)
+        log.info("registry restored from %s (%d devices)", persist_path, len(registry.snapshot(time.time())))
     handler = IngestHandler(registry, clock=time.time)
     api = FleetApi(registry, handler, host="0.0.0.0", port=api_port)
     api.start()

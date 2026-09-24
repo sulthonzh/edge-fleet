@@ -11,6 +11,7 @@ State model:
 
 from __future__ import annotations
 
+import json
 import threading
 from dataclasses import dataclass, field
 from typing import Any
@@ -47,10 +48,11 @@ class DeviceState:
 
 
 class DeviceRegistry:
-    def __init__(self, stale_after_s: float = 30.0) -> None:
+    def __init__(self, stale_after_s: float = 30.0, on_change=None) -> None:
         self._lock = threading.Lock()
         self._devices: dict[str, DeviceState] = {}
         self._stale_after_s = stale_after_s
+        self._on_change = on_change
 
     def on_telemetry(self, gateway_id: str, firmware: str, ts: float, seq: int) -> None:
         with self._lock:
@@ -64,12 +66,14 @@ class DeviceRegistry:
                 state.last_seq = seq
             else:
                 state.dup_count += 1
+            self._notify(state)
 
     def on_status(self, gateway_id: str, status: str, ts: float) -> None:
         with self._lock:
             state = self._devices.setdefault(gateway_id, DeviceState(gateway_id=gateway_id))
             state.last_status = status
             state.last_status_ts = ts
+            self._notify(state)
 
     def on_reconciled(
         self, gateway_id: str, messages: int, remaining: int, oldest_age_s: float | None, ts: float
@@ -84,6 +88,7 @@ class DeviceRegistry:
                 "ts": ts,
             }
             state.last_seen_ts = max(state.last_seen_ts or 0.0, ts)
+            self._notify(state)
 
     def compute_state(self, state: DeviceState, now_ts: float) -> str:
         if state.last_status == "offline" and (
@@ -95,6 +100,39 @@ class DeviceRegistry:
         if state.last_seen_ts is not None:
             return "stale"
         return "offline"
+
+    def _notify(self, state: DeviceState) -> None:
+        if self._on_change is not None:
+            self._on_change(
+                (
+                    state.gateway_id,
+                    state.firmware,
+                    state.last_seen_ts,
+                    state.last_status,
+                    state.last_status_ts,
+                    state.telemetry_count,
+                    state.reconciliation_count,
+                    json.dumps(state.last_reconciliation) if state.last_reconciliation else None,
+                    state.last_seq,
+                    state.gap_count,
+                    state.dup_count,
+                )
+            )
+
+    def load_row(self, row: tuple) -> None:
+        with self._lock:
+            state = DeviceState(gateway_id=row[0])
+            state.firmware = row[1]
+            state.last_seen_ts = row[2]
+            state.last_status = row[3]
+            state.last_status_ts = row[4]
+            state.telemetry_count = row[5] or 0
+            state.reconciliation_count = row[6] or 0
+            state.last_reconciliation = json.loads(row[7]) if row[7] else None
+            state.last_seq = row[8]
+            state.gap_count = row[9] or 0
+            state.dup_count = row[10] or 0
+            self._devices[row[0]] = state
 
     def snapshot(self, now_ts: float) -> list[dict[str, Any]]:
         with self._lock:
