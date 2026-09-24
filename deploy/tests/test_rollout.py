@@ -369,3 +369,75 @@ class TestHealthGatedRun:
         )
         assert touched == devices
         assert report["applied"] == devices
+
+
+class TestAutoRollback:
+    def acks_ok(self, wave, started_at=0.0):
+        from rollout import AckTracker
+
+        tracker = AckTracker(wave=wave)
+        for gateway_id in wave:
+            tracker.record(gateway_id, "applied")
+        return tracker
+
+    def test_gate_failure_triggers_rollback(self):
+        from rollout import run_rollout
+
+        commands, rollbacks = [], []
+
+        def publish(gateway_id, version=None):
+            commands.append((gateway_id, version))
+
+        def rollback_cmd(devices):
+            rollbacks.append(list(devices))
+
+        devices = ["a", "b", "c", "d"]
+        report = run_rollout(
+            "5.0.0", devices, (0.25, 1.0), publish, self.acks_ok,
+            log=lambda *_: None,
+            health_gate=lambda applied: (False, applied),
+            sleep=lambda _: None,
+            previous_version="4.0.0",
+            rollback_command=rollback_cmd,
+        )
+        canary = ["a"]
+        assert rollbacks == [canary]
+        assert report["rollback"]["to_version"] == "4.0.0"
+        assert report["rollback"]["applied"] == canary
+        # only the canary wave was touched by forward commands
+        assert [c[0] for c in commands if c[1] != "4.0.0"] == canary
+
+    def test_no_rollback_without_previous_version(self):
+        from rollout import run_rollout
+
+        rollbacks = []
+
+        def rollback_cmd(devices):
+            rollbacks.append(devices)
+
+        report = run_rollout(
+            "5.0.0", ["a", "b"], (0.5, 1.0), lambda gw, version=None: None, self.acks_ok,
+            log=lambda *_: None,
+            health_gate=lambda applied: (False, applied),
+            sleep=lambda _: None,
+            previous_version=None,
+            rollback_command=rollback_cmd,
+        )
+        assert rollbacks == []
+        assert report["rollback"] is None
+
+    def test_healthy_rollout_never_rolls_back(self):
+        from rollout import run_rollout
+
+        rollbacks = []
+        report = run_rollout(
+            "5.0.0", ["a", "b"], (0.5, 1.0), lambda gw, version=None: None, self.acks_ok,
+            log=lambda *_: None,
+            health_gate=lambda applied: (True, []),
+            sleep=lambda _: None,
+            previous_version="4.0.0",
+            rollback_command=lambda d: rollbacks.append(d),
+        )
+        assert rollbacks == []
+        assert report["applied"] == ["a", "b"]
+        assert report["rollback"] is None

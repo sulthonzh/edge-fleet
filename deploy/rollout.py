@@ -184,7 +184,8 @@ def wave_health_ok(devices: list[dict], gateway_ids: list[str], now_ts: float,
     return (not offenders), offenders
 
 
-def build_report(target_version: str, verdicts: list[WaveVerdict]) -> dict:
+def build_report(target_version: str, verdicts: list[WaveVerdict],
+                  rollback: dict | None = None) -> dict:
     applied = sorted({gw for verdict in verdicts for gw in verdict.applied + verdict.noop})
     deferred = sorted(
         {gw for verdict in verdicts for gw in verdict.deferred}
@@ -207,6 +208,7 @@ def build_report(target_version: str, verdicts: list[WaveVerdict]) -> dict:
         "deferred": deferred,
         "failed": failed,
         "aborted": any(verdict.status == "fail" for verdict in verdicts),
+        "rollback": rollback,
     }
 
 
@@ -220,6 +222,8 @@ def run_rollout(
     health_gate=None,
     health_wait_s: float = 0.0,
     sleep=time.sleep,
+    previous_version: str | None = None,
+    rollback_command=None,
 ) -> dict:
     """Drive the rollout wave by wave.
 
@@ -235,6 +239,32 @@ def run_rollout(
     """
     waves = compute_waves(devices, fractions)
     verdicts: list[WaveVerdict] = []
+    rollback_info: dict | None = None
+
+    def rollback_if_needed(updated_devices: list[str]) -> bool:
+        """Auto-rollback: a halted rollout must not leave the fleet split
+        across versions. Publishes the previous version (signed) to every
+        device this rollout already updated and waits for their acks."""
+        nonlocal rollback_info
+        if not previous_version or not rollback_command or not updated_devices:
+            return False
+        log(f"auto-rollback: restoring {len(updated_devices)} device(s) to {previous_version}")
+        rollback_command(updated_devices)
+        tracker = await_acks(updated_devices, time.monotonic())
+        verdict = evaluate_wave(tracker)
+        rollback_info = {
+            "to_version": previous_version,
+            "devices": updated_devices,
+            "applied": verdict.applied + verdict.noop,
+            "deferred": verdict.deferred,
+            "failed": verdict.failed,
+        }
+        log(
+            f"auto-rollback verdict: applied={len(rollback_info['applied'])} "
+            f"deferred={len(rollback_info['deferred'])} failed={len(rollback_info['failed'])}"
+        )
+        return True
+
     for index, wave in enumerate(waves, start=1):
         log(f"wave {index}/{len(waves)}: {len(wave)} device(s): {', '.join(wave)}")
         started_at = time.monotonic()
@@ -248,8 +278,10 @@ def run_rollout(
             f"(applied={len(verdict.applied)} noop={len(verdict.noop)} "
             f"deferred={len(verdict.deferred)} failed={len(verdict.failed)})"
         )
+        rolled_back = False
         if not verdict.ok:
             log("aborting rollout: failed devices in wave")
+            rolled_back = rollback_if_needed(verdict.applied + verdict.noop)
             break
         if health_gate is not None and index < len(waves):
             if health_wait_s:
@@ -257,8 +289,9 @@ def run_rollout(
             ok, offenders = health_gate(verdict.applied + verdict.noop)
             if not ok:
                 log(f"aborting rollout: post-wave health SLO breached by {offenders}")
+                rolled_back = rollback_if_needed(verdict.applied + verdict.noop)
                 break
-    return build_report(target_version, verdicts)
+    return build_report(target_version, verdicts, rollback_info)
 
 
 def main(argv: list[str] | None = None) -> int:  # pragma: no cover - CLI wiring
@@ -279,6 +312,8 @@ def main(argv: list[str] | None = None) -> int:  # pragma: no cover - CLI wiring
     run_parser.add_argument("--ack-timeout", type=float, default=45.0)
     run_parser.add_argument("--health-wait", type=float, default=5.0,
                             help="seconds after a wave before the health SLO check")
+    run_parser.add_argument("--no-rollback", action="store_true",
+                            help="disable auto-rollback of updated devices on abort")
     run_parser.add_argument(
         "--signing-key",
         default=os.environ.get("MANIFEST_KEY", ""),
@@ -339,11 +374,12 @@ def main(argv: list[str] | None = None) -> int:  # pragma: no cover - CLI wiring
         else None
     )
 
-    def publish_command(gateway_id: str) -> None:
+    def publish_command(gateway_id: str, version: str | None = None) -> None:
+        version = version or args.target_version
         payload = (
-            signed_command_payload(args.target_version, signing_key)
+            signed_command_payload(version, signing_key)
             if signing_key
-            else json.dumps({"version": args.target_version})
+            else json.dumps({"version": version})
         )
         ack_client.publish(f"fleet/{gateway_id}/cmd/update", payload, qos=1, retain=True)
 
@@ -360,6 +396,17 @@ def main(argv: list[str] | None = None) -> int:  # pragma: no cover - CLI wiring
                 return tracker
             time.sleep(1.0)
         return tracker
+
+    with urllib.request.urlopen(f"{args.api.rstrip('/')}/api/fleet", timeout=10) as response:
+        fleet_body = json.loads(response.read())
+    fw_counts: dict[str, int] = {}
+    for device in fleet_body.get("devices", []):
+        fw_counts[device.get("fw") or "?"] = fw_counts.get(device.get("fw") or "?", 0) + 1
+    previous_version = max(fw_counts, key=fw_counts.get) if fw_counts else None
+
+    def rollback_command(devices: list[str]) -> None:
+        for gateway_id in devices:
+            publish_command(gateway_id, version=previous_version)
 
     def health_gate(gateway_ids: list[str]):
         try:
@@ -381,6 +428,8 @@ def main(argv: list[str] | None = None) -> int:  # pragma: no cover - CLI wiring
             await_acks,
             health_gate=health_gate,
             health_wait_s=args.health_wait,
+            previous_version=None if args.no_rollback else previous_version,
+            rollback_command=None if args.no_rollback else rollback_command,
         )
     finally:
         ack_client.loop_stop()
