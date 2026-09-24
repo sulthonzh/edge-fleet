@@ -14,5 +14,9 @@ COPY rollout.py ./
 COPY certs/ /certs/
 COPY keys/ /keys/
 RUN chmod 644 /certs/ops.crt /certs/ca.crt && chmod 600 /certs/ops.key /keys/manifest.key
-ENV MANIFEST_KEY=/keys/manifest.key
+ENV MANIFEST_KEY=/keys/manifest.key \
+    MQTT_TLS=true \
+    MQTT_CA=/certs/ca.crt \
+    MQTT_CERT=/certs/ops.crt \
+    MQTT_KEY=/certs/ops.key
 ENTRYPOINT ["python", "/deploy/rollout.py"]
