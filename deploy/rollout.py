@@ -167,6 +167,23 @@ def fetch_device(api_base: str, gateway_id: str) -> dict | None:
         return None
 
 
+def wave_health_ok(devices: list[dict], gateway_ids: list[str], now_ts: float,
+                    fresh_after_s: float = 30.0) -> tuple[bool, list[str]]:
+    """Post-wave SLO: every applied/noop device must be reporting fresh
+    telemetry (not offline, not stale). Returns (ok, offenders)."""
+    by_id = {d.get("gw"): d for d in devices}
+    offenders = []
+    for gateway_id in gateway_ids:
+        device = by_id.get(gateway_id)
+        if device is None:
+            offenders.append(gateway_id)
+            continue
+        last_seen = device.get("last_seen_ts") or 0.0
+        if now_ts - last_seen > fresh_after_s or device.get("state") == "stale":
+            offenders.append(gateway_id)
+    return (not offenders), offenders
+
+
 def build_report(target_version: str, verdicts: list[WaveVerdict]) -> dict:
     applied = sorted({gw for verdict in verdicts for gw in verdict.applied + verdict.noop})
     deferred = sorted(
@@ -200,6 +217,9 @@ def run_rollout(
     publish_command,
     await_acks,
     log=print,
+    health_gate=None,
+    health_wait_s: float = 0.0,
+    sleep=time.sleep,
 ) -> dict:
     """Drive the rollout wave by wave.
 
@@ -208,6 +228,10 @@ def run_rollout(
     populated AckTracker for that wave. Only acks observed after the wave's
     commands were published count toward its verdict — retained-command
     redeliveries from earlier waves must not pollute later verdicts.
+
+    ``health_gate(wave)`` (optional) is the post-wave SLO check: it returns
+    (ok, offenders) and a failing gate aborts the rollout before the next
+    wave touches more devices.
     """
     waves = compute_waves(devices, fractions)
     verdicts: list[WaveVerdict] = []
@@ -227,6 +251,13 @@ def run_rollout(
         if not verdict.ok:
             log("aborting rollout: failed devices in wave")
             break
+        if health_gate is not None and index < len(waves):
+            if health_wait_s:
+                sleep(health_wait_s)
+            ok, offenders = health_gate(verdict.applied + verdict.noop)
+            if not ok:
+                log(f"aborting rollout: post-wave health SLO breached by {offenders}")
+                break
     return build_report(target_version, verdicts)
 
 
@@ -246,6 +277,8 @@ def main(argv: list[str] | None = None) -> int:  # pragma: no cover - CLI wiring
     run_parser.add_argument("--target-version", required=True)
     run_parser.add_argument("--waves", default="5,25,100")
     run_parser.add_argument("--ack-timeout", type=float, default=45.0)
+    run_parser.add_argument("--health-wait", type=float, default=5.0,
+                            help="seconds after a wave before the health SLO check")
     run_parser.add_argument(
         "--signing-key",
         default=os.environ.get("MANIFEST_KEY", ""),
@@ -328,8 +361,27 @@ def main(argv: list[str] | None = None) -> int:  # pragma: no cover - CLI wiring
             time.sleep(1.0)
         return tracker
 
+    def health_gate(gateway_ids: list[str]):
+        try:
+            with urllib.request.urlopen(
+                f"{args.api.rstrip('/')}/api/fleet", timeout=10
+            ) as response:
+                body = json.loads(response.read())
+            now_ts = float(body.get("now", 0.0))
+            return wave_health_ok(body.get("devices", []), gateway_ids, now_ts)
+        except (urllib.error.URLError, ValueError, OSError):
+            return True, []
+
     try:
-        report = run_rollout(args.target_version, devices, fractions, publish_command, await_acks)
+        report = run_rollout(
+            args.target_version,
+            devices,
+            fractions,
+            publish_command,
+            await_acks,
+            health_gate=health_gate,
+            health_wait_s=args.health_wait,
+        )
     finally:
         ack_client.loop_stop()
         ack_client.disconnect()

@@ -278,3 +278,94 @@ class TestSignedManifests:
         verdict = evaluate_wave(tracker)
         assert not verdict.ok
         assert verdict.failed == ["a"]
+
+
+class TestWaveHealthGate:
+    def devices(self, **per_gw):
+        return [
+            {"gw": gw, "state": fields.get("state", "online"),
+             "last_seen_ts": fields.get("last_seen_ts", 1000.0)}
+            for gw, fields in per_gw.items()
+        ]
+
+    def test_all_fresh_passes(self):
+        from rollout import wave_health_ok
+
+        ok, offenders = wave_health_ok(
+            self.devices(a={}, b={}), ["a", "b"], now_ts=1010.0
+        )
+        assert ok and offenders == []
+
+    def test_stale_device_breaches(self):
+        from rollout import wave_health_ok
+
+        ok, offenders = wave_health_ok(
+            self.devices(a={}, b={"state": "stale", "last_seen_ts": 500.0}),
+            ["a", "b"],
+            now_ts=1010.0,
+        )
+        assert not ok and offenders == ["b"]
+
+    def test_missing_device_breaches(self):
+        from rollout import wave_health_ok
+
+        ok, offenders = wave_health_ok(self.devices(a={}), ["a", "ghost"], now_ts=1010.0)
+        assert not ok and "ghost" in offenders
+
+
+class TestHealthGatedRun:
+    def test_gate_failure_aborts_before_next_wave(self):
+        from rollout import AckTracker, run_rollout
+
+        waves_touched = []
+
+        def publish(gateway_id):
+            waves_touched.append(gateway_id)
+
+        def await_acks(wave, started_at=0.0):
+            tracker = AckTracker(wave=wave)
+            for gateway_id in wave:
+                tracker.record(gateway_id, "applied")
+            return tracker
+
+        devices = [f"gw-{i}" for i in range(4)]
+        report = run_rollout(
+            "4.0.0",
+            devices,
+            (0.25, 1.0),
+            publish,
+            await_acks,
+            log=lambda *_: None,
+            health_gate=lambda applied: (False, applied),
+        )
+        assert report["aborted"] is False
+        canary = compute_waves(devices, (0.25, 1.0))[0]
+        assert waves_touched == canary
+
+    def test_gate_pass_proceeds(self):
+        from rollout import AckTracker, run_rollout
+
+        touched = []
+
+        def publish(gateway_id):
+            touched.append(gateway_id)
+
+        def await_acks(wave, started_at=0.0):
+            tracker = AckTracker(wave=wave)
+            for gateway_id in wave:
+                tracker.record(gateway_id, "applied")
+            return tracker
+
+        devices = [f"gw-{i}" for i in range(4)]
+        report = run_rollout(
+            "4.0.0",
+            devices,
+            (0.25, 1.0),
+            publish,
+            await_acks,
+            log=lambda *_: None,
+            health_gate=lambda applied: (True, []),
+            sleep=lambda _: None,
+        )
+        assert touched == devices
+        assert report["applied"] == devices
