@@ -24,6 +24,7 @@ from typing import Protocol
 from gateway.buffer import TelemetryBuffer
 from gateway.config import GatewayConfig
 from gateway.connectivity import is_online
+from gateway.opcua import OpcUaSensorReader
 from gateway.sensors import ModbusSensorReader, SensorReader, SimSensorReader
 from gateway.manifest import verify_command
 from gateway.mqtt_client import (
@@ -97,6 +98,8 @@ class DeviceLoop:
         self._sensor_fallback = SimSensorReader(config.gateway_id)
         if sensor_reader is not None:
             self._sensor_reader: SensorReader = sensor_reader
+        elif config.opcua_endpoint:
+            self._sensor_reader = OpcUaSensorReader(config.opcua_endpoint)
         elif config.modbus_host:
             self._sensor_reader = ModbusSensorReader(config.modbus_host, config.modbus_port)
         else:

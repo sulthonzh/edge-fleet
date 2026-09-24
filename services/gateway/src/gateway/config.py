@@ -31,6 +31,7 @@ class GatewayConfig:
     modbus_host: str = ""
     modbus_port: int = 502
     manifest_pubkey_path: str = ""
+    opcua_endpoint: str = ""
 
 
 _TRUTHY = {"1", "true", "yes"}
@@ -137,4 +138,5 @@ def load_config(env: dict[str, str] | None = None) -> GatewayConfig:
         modbus_host=_require_str(env, "MODBUS_HOST", ""),
         modbus_port=_require_int(env, "MODBUS_PORT", 502),
         manifest_pubkey_path=_require_str(env, "MANIFEST_PUBKEY", ""),
+        opcua_endpoint=_require_str(env, "OPCUA_ENDPOINT", ""),
     )

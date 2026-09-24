@@ -68,6 +68,10 @@ services:
       retries: 4
       start_period: 10s
 
+  opc-sim:
+    build: ./services/opc-sim
+    restart: unless-stopped
+
   gw-002:
     build:
       <<: *gateway-build
@@ -77,9 +81,12 @@ services:
     depends_on:
       broker:
         condition: service_healthy
+      opc-sim:
+        condition: service_started
     environment:
       <<: *gateway-env
       GATEWAY_ID: gw-002
+      OPCUA_ENDPOINT: opc.tcp://opc-sim:4840/edge/
     volumes:
       - gw-buffer-2:/data
     healthcheck: *gateway-healthcheck
