@@ -76,10 +76,10 @@ def start(host: str = "0.0.0.0", port: int = MODBUS_PORT, tick_s: float = 1.0) -
     rng = random.Random("plc-line-1")
     values = initial_values(rng)
 
-    slave = ModbusSlaveContext(
-        hr=ModbusSequentialDataBlock(0, encode_registers(values) + [0] * 13),
-        zero_mode=False,
-    )
+    slave = ModbusSlaveContext(hr=ModbusSequentialDataBlock(0, encode_registers(values) + [0] * 13))
+    # pymodbus 3.8 removed the zero_mode kwarg; the attribute still governs
+    # address mapping. True keeps our register map at 40001..40003 == offset 0.
+    slave.zero_mode = True
     context = ModbusServerContext(slaves={UNIT_ID: slave}, single=False)
 
     async def refresh() -> None:
@@ -93,7 +93,6 @@ def start(host: str = "0.0.0.0", port: int = MODBUS_PORT, tick_s: float = 1.0) -
         await StartAsyncTcpServer(
             context=context,
             address=(host, port),
-            allow_reuse_address=True,
         )
 
     async def main() -> None:

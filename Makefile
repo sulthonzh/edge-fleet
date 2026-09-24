@@ -1,4 +1,4 @@
-.PHONY: certs keys build up down logs ps test-unit e2e fleet rollout demo ui build-arm clean
+.PHONY: certs keys build up down logs ps test-unit e2e chaos fleet rollout demo ui build-arm clean
 
 certs:
 	bash scripts/gen-certs.sh
@@ -40,6 +40,9 @@ ui:
 #   docker run --privileged --rm tonistiigi/binfmt --install arm64
 build-arm:
 	docker buildx build --platform linux/arm64 -t edge-fleet-gateway:arm64 services/gateway
+
+chaos:
+	scripts/chaos.sh
 
 e2e:
 	scripts/e2e-verify.sh

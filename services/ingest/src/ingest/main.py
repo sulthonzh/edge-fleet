@@ -90,7 +90,19 @@ def main() -> None:  # pragma: no cover - entrypoint wiring
             log.warning("broker %s:%s not reachable (%s); retrying in 5s",
                         broker_host, broker_port, exc)
             time.sleep(5)
-    client.loop_forever()
+    while True:
+        try:
+            client.loop_forever()
+        except OSError as exc:
+            # loop_forever exits when an established session dies uncleanly
+            # (broker SIGKILL, network partition). The ingest service is the
+            # fleet's observability: it must outlive the broker.
+            log.warning("broker session lost (%s); reconnecting in 5s", exc)
+            time.sleep(5)
+            try:
+                client.reconnect()
+            except OSError:
+                pass
 
 
 if __name__ == "__main__":  # pragma: no cover

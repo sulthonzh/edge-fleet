@@ -29,3 +29,5 @@ deploy/certs/
 # manifest signing keys (generated; private key never leaves the operator)
 deploy/keys/
 services/gateway/manifest-pub.pem
+.omo/session-memory.md
+.omo/session-memory.archive.md
