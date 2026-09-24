@@ -1,0 +1,39 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  unit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      matrix:
+        suite: [gateway, ingest, rollout, plc, opc]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run ${{ matrix.suite }} test suite (Docker, coverage-gated at 90%)
+        run: scripts/test-unit.sh ${{ matrix.suite }}
+
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    needs: unit
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Generate demo certificates + manifest keys
+        run: |
+          bash scripts/gen-certs.sh
+          bash scripts/gen-manifest-keys.sh
+
+      - name: Run full e2e verification (mTLS fleet, LWT crash, staged rollout)
+        run: scripts/e2e-verify.sh
+
+      - name: Dump compose logs on failure
+        if: failure()
+        run: docker compose logs --tail=50
