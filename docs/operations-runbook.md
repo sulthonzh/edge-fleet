@@ -122,6 +122,22 @@ Spoke peers use `PersistentKeepalive = 25` so NAT mappings survive — the same
 trick as MQTT keepalive, one layer down. Broker mTLS rides inside the tunnel;
 the tunnel is transport, the certs are identity.
 
+## Backup / restore of edge state (DR)
+
+`scripts/broker-dr.sh {backup|restore}` snapshots the broker's durable
+volume (retained update commands + queued QoS-1 sessions). The ingest
+registry persists itself (`PERSIST_PATH`); gateway outboxes are per-device
+`/data` volumes.
+
+| Objective | Target | How | Lab-measured |
+|---|---|---|---|
+| RPO | broker + registry state | cron `broker-dr.sh backup` (15 min default) | seconds of data at risk at 0.5 Hz fleets |
+| RTO | full site back | volume restore + service start | ~90 s on the lab VM |
+
+Verified live: 100-connection mTLS load (9,000 QoS-1 messages, ~174 msg/s
+sustained, zero publish errors) against the running site — see
+`scripts/scale-sim.py`.
+
 ## Backup / restore of edge state
 
 The gateway's entire durable state is one SQLite file (`/data/outbox.db`,

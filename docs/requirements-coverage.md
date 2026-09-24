@@ -32,17 +32,22 @@ Industrial networking ✓ (Modbus TCP + MQTT coexisting on the gateway)
 | **Docker Swarm** | config provided | `deploy/swarm/edge-fleet.yml` — staged update_config, rollback, spread placement |
 | **Portainer** | integrated | Portainer CE in the compose stack (`profile: ui`, `make ui`); Edge Agent / staged-deployment mapping in the runbook |
 | **MQTT** | core | mosquitto, QoS 1, retained commands, Last Will presence |
-| **OPC-UA** | acknowledged gap | natural next step; the sensor-reader seam (`gateway/sensors.py`) is where a UA client would slot in |
+| **OPC-UA** | implemented + live-verified | `gateway/opcua.py` + `services/opc-sim` plant simulator; reader polls walking values over the gateway image |
 | **Modbus** | implemented | PLC simulator + gateway ModbusSensorReader with sim fallback |
 | **Edge gateways** | implemented | the gateway service |
 | **VPN technologies** | documented | runbook: WireGuard hub-spoke for the management plane |
 | **Reverse proxies** | implemented | nginx edge proxy with rate limiting (`services/edge-proxy`) |
 | **mTLS** | implemented + probed | per-device client certs, identity-as-username, per-device ACLs; cross-device delivery verified blocked |
-| **Embedded Linux / ARM** | prepared | multi-stage images are arch-portable; `make build-arm` documented (buildx + binfmt) |
+| **Embedded Linux / ARM** | **verified build** | `linux/arm64` gateway image built + executed (`aarch64`, py3.12) under binfmt emulation |
 | **Systemd** | config provided | `deploy/systemd/edge-gateway.service` unit for real device hosts |
 | **Shell scripting** | throughout | `scripts/` (gen-certs, e2e, demo, test-unit) |
 
 ## "What makes someone successful" — the five questions
+
+| Update security | **implemented** | ed25519 signed manifests; unsigned command probe rejected by gateways (live) |
+| Post-wave health gating | **implemented** | rollout aborts when applied devices stop reporting fresh telemetry |
+| Metrics/alerting | **implemented** | `/metrics` on ingest + obs-profile prometheus |
+| Registry persistence | **implemented** | sqlite write-through store, restored on restart |
 
 | Question | Demonstrated answer |
 |---|---|
@@ -59,6 +64,6 @@ Industrial networking ✓ (Modbus TCP + MQTT coexisting on the gateway)
 |---|---|---|
 | Local / single host | `make up` (compose) | e2e-verified |
 | Portainer-managed | `make ui` → Portainer CE on :19443 | running in stack |
-| Docker Swarm | `docker stack deploy -c deploy/swarm/edge-fleet.yml` | config provided |
-| Nomad | `deploy/nomad/*.hcl` + `docs/nomad.md` | **live-verified incl. rollout** |
-| Bare device host | `deploy/systemd/edge-gateway.service` | config provided |
+| Docker Swarm | `docker stack deploy -c deploy/swarm/edge-fleet.yml` | **live-verified** in an isolated swarm: stack up, gw streaming mTLS telemetry, staged update_config confirmed |
+| Nomad | `deploy/nomad/*.hcl` + `docs/nomad.md` | **live-verified incl. signed rollout to 3.0.0** |
+| Bare device host | `deploy/systemd/edge-gateway.service` | **live-verified**: gw-006 enrolled via CA-issued cert under systemd, streaming to the live fleet |
