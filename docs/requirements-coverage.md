@@ -45,9 +45,14 @@ Industrial networking ✓ (Modbus TCP + MQTT coexisting on the gateway)
 ## "What makes someone successful" — the five questions
 
 | Update security | **implemented** | ed25519 signed manifests; unsigned command probe rejected by gateways (live) |
+| Auto-rollback | **implemented** | aborted rollouts restore updated devices to the fleet's previous version (tested + live) |
 | Post-wave health gating | **implemented** | rollout aborts when applied devices stop reporting fresh telemetry |
 | Metrics/alerting | **implemented** | `/metrics` on ingest + obs-profile prometheus |
 | Registry persistence | **implemented** | sqlite write-through store, restored on restart |
+| Edge historian | **implemented + measured** | embedded sqlite tsdb: 115k rows / 57.8 B/row / 29 ms query / 23.6 MiB RSS / 0 drops; retention + 1-minute rollups (`docs/data-lifecycle.md`) |
+| Chaos harness | **implemented + live** | `make chaos`: broker SIGKILL (all-dark 21s + recovery), gateway SIGKILL (LWT + restart), 50 forged commands (firmware unchanged) |
+| Scale receipts | **measured** | 100 concurrent mTLS connections, 9k msgs, 174 msg/s sustained, 0 errors; 150 conns burst 1,316 msg/s publish |
+| CI pipeline | **implemented** | GitHub Actions: unit matrix (5 suites, coverage-gated) + e2e |
 
 | Question | Demonstrated answer |
 |---|---|
