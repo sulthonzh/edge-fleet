@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
+import threading
 import time
 
 from ingest.api import FleetApi
@@ -35,8 +36,36 @@ def main() -> None:  # pragma: no cover - entrypoint wiring
         for row in store.load_all():
             registry.load_row(row)
         log.info("registry restored from %s (%d devices)", persist_path, len(registry.snapshot(time.time())))
-    handler = IngestHandler(registry, clock=time.time)
-    api = FleetApi(registry, handler, host="0.0.0.0", port=api_port)
+    ts_store = None
+    ts_path = os.environ.get("TS_PATH", "")
+    retention_hours = float(os.environ.get("RETENTION_HOURS", "168"))
+    if ts_path:
+        from ingest.tsdb import TelemetryStore
+
+        ts_store = TelemetryStore(
+            ts_path,
+            flush_rows=int(os.environ.get("TS_FLUSH_ROWS", "200")),
+            flush_interval_s=float(os.environ.get("TS_FLUSH_INTERVAL_S", "2")),
+            queue_bound=int(os.environ.get("TS_QUEUE_BOUND", "5000")),
+        )
+        ts_store.start()
+        log.info("tsdb historian at %s (retention=%sh)", ts_path, retention_hours)
+
+        def _lifecycle():  # pragma: no cover - background loop
+            while True:
+                time.sleep(60)
+                try:
+                    ts_store.rollup()
+                    purged = ts_store.retention_purge(retention_hours)
+                    if purged:
+                        log.info("retention purged %d raw rows", purged)
+                except Exception:
+                    log.exception("tsdb lifecycle pass failed")
+
+        threading.Thread(target=_lifecycle, daemon=True).start()
+
+    handler = IngestHandler(registry, clock=time.time, ts_store=ts_store)
+    api = FleetApi(registry, handler, host="0.0.0.0", port=api_port, ts_store=ts_store)
     api.start()
     log.info("fleet api listening on :%d", api_port)
 

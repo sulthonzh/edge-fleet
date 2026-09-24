@@ -67,9 +67,10 @@ def parse_message(raw_payload: str) -> dict[str, Any] | None:
 
 
 class IngestHandler:
-    def __init__(self, registry: DeviceRegistry, clock=time.time) -> None:
+    def __init__(self, registry: DeviceRegistry, clock=time.time, ts_store=None) -> None:
         self._registry = registry
         self._clock = clock
+        self._ts_store = ts_store
         self.processed = 0
         self.dropped = 0
 
@@ -92,6 +93,16 @@ class IngestHandler:
             self._registry.on_telemetry(
                 routed.gateway_id, payload["fw"], self._clock(), payload["seq"]
             )
+            if self._ts_store is not None:
+                sensors = payload["sensors"]
+                self._ts_store.append(
+                    routed.gateway_id,
+                    self._clock(),
+                    payload["seq"],
+                    sensors.get("temp_c"),
+                    sensors.get("vibration_mm_s"),
+                    sensors.get("power_w"),
+                )
         elif routed.kind == "status":
             state = payload.get("state")
             if state not in ("online", "offline"):

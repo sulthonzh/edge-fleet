@@ -124,3 +124,53 @@ class TestRegistryPersistence:
         assert device["gap_count"] == 1
         assert device["state"] == "offline"
         reopened.close()
+
+
+class TestHistoryEndpoint:
+    @pytest.fixture()
+    def hist_api(self):
+        from ingest.tsdb import TelemetryStore
+        import tempfile, os
+
+        registry = DeviceRegistry(stale_after_s=30)
+        tmpdir = tempfile.mkdtemp()
+        store = TelemetryStore(os.path.join(tmpdir, "ts.db"), flush_rows=5)
+        handler = IngestHandler(registry, clock=lambda: 1000.0, ts_store=store)
+        server = FleetApi(registry, handler, host="127.0.0.1", port=0, clock=lambda: 2000.0, ts_store=store)
+        server.start()
+        yield server, store
+        server.stop()
+        store.close()
+
+    def test_history_returns_points(self, hist_api):
+        server, store = hist_api
+        store.append("gw-9", 1500.0, 1, 20.0, 2.0, 100.0)
+        store.append("gw-9", 1510.0, 2, 21.0, 2.1, 101.0)
+        store.flush()
+        status, body = get(server, "/api/history/gw-9?from=1400&to=1600")
+        assert status == 200
+        assert body["gw"] == "gw-9"
+        assert len(body["points"]) == 2
+        assert body["points"][0]["temp"] == 20.0
+
+    def test_rollup_mode(self, hist_api):
+        server, store = hist_api
+        for i in range(6):
+            store.append("gw-9", 960.0 + i, 1, 10.0 + i, 1.0, 1.0)
+        store.flush()
+        store.rollup(up_to_minute=17)
+        _, body = get(server, "/api/history/gw-9?from=900&to=1100&rollup=1m")
+        assert any(p["minute"] == 16 for p in body["points"])
+        point = [p for p in body["points"] if p["minute"] == 16][0]
+        assert point["n"] == 6
+
+    def test_tsdb_metrics_exposed(self, hist_api):
+        server, store = hist_api
+        store.append("gw-9", 1900.0, 1, 1.0, 1.0, 1.0)
+        store.flush()
+        import urllib.request
+
+        with urllib.request.urlopen(f"http://127.0.0.1:{server.port}/metrics", timeout=5) as r:
+            body = r.read().decode()
+        assert "edgefleet_tsdb_rows 1" in body
+        assert "edgefleet_tsdb_db_bytes" in body

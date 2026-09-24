@@ -20,10 +20,12 @@ class FleetApi:
         host: str = "0.0.0.0",
         port: int = 8080,
         clock: Callable[[], float] = time.time,
+        ts_store=None,
     ) -> None:
         self._registry = registry
         self._handler = handler
         self._clock = clock
+        self._ts_store = ts_store
         api = self
 
         class _Routes(BaseHTTPRequestHandler):
@@ -42,6 +44,26 @@ class FleetApi:
                 elif self.path == "/api/fleet":
                     body = api._fleet_snapshot()
                     self._write(200, body)
+                elif self.path.startswith("/api/history/"):
+                    from urllib.parse import parse_qs, urlparse
+
+                    parsed = urlparse(self.path)
+                    gateway_id = parsed.path[len("/api/history/"):]
+                    query = parse_qs(parsed.query)
+                    now = api._clock()
+                    from_ts = float(query.get("from", [now - 3600])[0])
+                    to_ts = float(query.get("to", [now])[0])
+                    rollup = query.get("rollup", [""])[0] == "1m"
+                    if api._ts_store is None:
+                        self._write(503, {"error": "history store not configured"})
+                    else:
+                        self._write(200, {
+                            "gw": gateway_id,
+                            "from": from_ts,
+                            "to": to_ts,
+                            "rollup": rollup,
+                            "points": api._ts_store.history(gateway_id, from_ts, to_ts, rollup=rollup),
+                        })
                 elif self.path.startswith("/api/fleet/"):
                     gateway_id = self.path[len("/api/fleet/"):]
                     body = api._device(gateway_id)
@@ -92,6 +114,13 @@ class FleetApi:
         stats = self._handler.stats
         lines.append(f'edgefleet_ingest_messages_total{{kind="processed"}} {stats["processed"]}')
         lines.append(f'edgefleet_ingest_messages_total{{kind="dropped"}} {stats["dropped"]}')
+        if self._ts_store is not None:
+            ts = self._ts_store.stats()
+            lines.append(f'edgefleet_tsdb_rows {ts["rows"]}')
+            lines.append(f'edgefleet_tsdb_rollup_rows {ts["rollup_rows"]}')
+            lines.append(f'edgefleet_tsdb_dropped_rows {ts["dropped_rows"]}')
+            lines.append(f'edgefleet_tsdb_db_bytes {ts["db_bytes"]}')
+            lines.append(f'edgefleet_tsdb_bytes_per_row {ts["bytes_per_row"]}')
         for device in snapshot:
             gw = device["gw"]
             lines.append(f'edgefleet_device_telemetry_total{{gw="{gw}"}} {device["telemetry_count"]}')
