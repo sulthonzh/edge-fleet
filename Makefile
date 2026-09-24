@@ -1,12 +1,15 @@
-.PHONY: certs build up down logs ps test-unit e2e fleet rollout demo ui build-arm clean
+.PHONY: certs keys build up down logs ps test-unit e2e fleet rollout demo ui build-arm clean
 
 certs:
 	bash scripts/gen-certs.sh
 
-build: certs
+keys:
+	bash scripts/gen-manifest-keys.sh
+
+build: certs keys
 	docker compose build
 
-up: certs
+up: certs keys
 	docker compose up -d --build
 
 down:

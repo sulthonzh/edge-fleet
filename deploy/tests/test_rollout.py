@@ -230,3 +230,51 @@ class TestFetchHelpers:
         from rollout import fetch_device
 
         assert fetch_device(api_server, "nobody") is None
+
+
+class TestSignedManifests:
+    @pytest.fixture(scope="class")
+    def keypair(self):
+        from cryptography.hazmat.primitives import serialization
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+        private = Ed25519PrivateKey.generate()
+        pem = private.private_bytes(
+            encoding=serialization.Encoding.PEM,
+            format=serialization.PrivateFormat.PKCS8,
+            encryption_algorithm=serialization.NoEncryption(),
+        )
+        pub = private.public_key().public_bytes(
+            encoding=serialization.Encoding.PEM,
+            format=serialization.PublicFormat.SubjectPublicKeyInfo,
+        )
+        return pem, pub
+
+    def test_canonical_form(self):
+        from rollout import canonical_manifest
+
+        assert canonical_manifest("2.3.0") == b'{"version":"2.3.0"}'
+
+    def test_signed_payload_carries_signature(self, keypair):
+        import base64
+        import json as jsonlib
+
+        from cryptography.hazmat.primitives import serialization
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
+        pem, pub = keypair
+        from rollout import signed_command_payload
+
+        raw = jsonlib.loads(signed_command_payload("2.3.0", pem))
+        key = serialization.load_pem_public_key(pub)
+        assert isinstance(key, Ed25519PublicKey)
+        key.verify(base64.b64decode(raw["sig"]), b'{"version":"2.3.0"}')
+
+    def test_rejected_ack_counts_as_failure(self):
+        from rollout import AckTracker, evaluate_wave
+
+        tracker = AckTracker(wave=["a"])
+        tracker.record("a", "rejected")
+        verdict = evaluate_wave(tracker)
+        assert not verdict.ok
+        assert verdict.failed == ["a"]

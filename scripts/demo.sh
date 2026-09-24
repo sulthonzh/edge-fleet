@@ -21,6 +21,7 @@ say() { echo; echo -e "\033[1;34m=== $* ===\033[0m"; }
 pause() { echo "--- $* (waiting) ---"; sleep "$1"; }
 
 say "building and starting the edge fleet"
+bash scripts/gen-manifest-keys.sh
 docker compose up -d --build
 pause "fleet coming online" 15
 

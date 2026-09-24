@@ -16,7 +16,7 @@ run_suite() {
 }
 
 if [[ "${SUITE}" == "gateway" || "${SUITE}" == "all" ]]; then
-  run_suite "${ROOT}/services/gateway" gateway
+  run_suite "${ROOT}/services/gateway" gateway "paho-mqtt==2.1.0 pymodbus==3.8.6 cryptography>=43,<46"
 fi
 if [[ "${SUITE}" == "plc" || "${SUITE}" == "all" ]]; then
   run_suite "${ROOT}/services/plc" plc "pymodbus==3.8.6" || status=1
@@ -25,6 +25,6 @@ if [[ "${SUITE}" == "ingest" || "${SUITE}" == "all" ]]; then
   run_suite "${ROOT}/services/ingest" ingest
 fi
 if [[ "${SUITE}" == "rollout" || "${SUITE}" == "all" ]]; then
-  run_suite "${ROOT}/deploy" rollout
+  run_suite "${ROOT}/deploy" rollout "paho-mqtt==2.1.0 cryptography>=43,<46"
 fi
 exit "${status}"

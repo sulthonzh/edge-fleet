@@ -96,7 +96,7 @@ class AckTracker:
             self.applied.add(gateway_id)
         elif status == "noop":
             self.noop.add(gateway_id)
-        elif status == "error":
+        elif status in ("error", "rejected"):
             self.failed.add(gateway_id)
 
     @property
@@ -130,6 +130,25 @@ def evaluate_wave(tracker: AckTracker) -> WaveVerdict:
         failed=failed,
         deferred=sorted(tracker.deferred),
     )
+
+
+def canonical_manifest(version: str) -> bytes:
+    return json.dumps({"version": version}, sort_keys=True, separators=(",", ":")).encode()
+
+
+def signed_command_payload(version: str, private_key_pem: bytes) -> str:
+    """Sign the manifest with Ed25519; mirrors gateway.manifest (deploy/ is a
+    standalone package by design)."""
+    import base64
+
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    key = serialization.load_pem_private_key(private_key_pem, password=None)
+    if not isinstance(key, Ed25519PrivateKey):
+        raise ValueError("manifest key must be Ed25519")
+    signature = base64.b64encode(key.sign(canonical_manifest(version))).decode()
+    return json.dumps({"version": version, "sig": signature})
 
 
 def fetch_fleet(api_base: str) -> list[str]:
@@ -227,6 +246,11 @@ def main(argv: list[str] | None = None) -> int:  # pragma: no cover - CLI wiring
     run_parser.add_argument("--target-version", required=True)
     run_parser.add_argument("--waves", default="5,25,100")
     run_parser.add_argument("--ack-timeout", type=float, default=45.0)
+    run_parser.add_argument(
+        "--signing-key",
+        default=os.environ.get("MANIFEST_KEY", ""),
+        help="Ed25519 PEM key for signed manifests (fleet rejects unsigned when configured)",
+    )
 
     args = parser.parse_args(argv)
 
@@ -276,13 +300,19 @@ def main(argv: list[str] | None = None) -> int:  # pragma: no cover - CLI wiring
     ack_client.connect(host, int(port or 1883), keepalive=30)
     ack_client.loop_start()
 
+    signing_key = (
+        open(args.signing_key, "rb").read()
+        if args.signing_key
+        else None
+    )
+
     def publish_command(gateway_id: str) -> None:
-        ack_client.publish(
-            f"fleet/{gateway_id}/cmd/update",
-            json.dumps({"version": args.target_version}),
-            qos=1,
-            retain=True,
+        payload = (
+            signed_command_payload(args.target_version, signing_key)
+            if signing_key
+            else json.dumps({"version": args.target_version})
         )
+        ack_client.publish(f"fleet/{gateway_id}/cmd/update", payload, qos=1, retain=True)
 
     def await_acks(wave: list[str], started_at: float) -> AckTracker:
         deadline = started_at + args.ack_timeout

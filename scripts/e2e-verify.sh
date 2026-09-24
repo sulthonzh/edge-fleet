@@ -53,6 +53,7 @@ wait_for() {
 step() { echo; echo "=== $1 ==="; }
 
 step "build and start the stack"
+bash scripts/gen-manifest-keys.sh
 docker compose up -d --build >/dev/null 2>&1
 echo "stack up"
 

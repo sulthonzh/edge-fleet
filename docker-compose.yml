@@ -53,6 +53,7 @@ services:
       TELEMETRY_INTERVAL_S: "2"
       CONNECTIVITY_PROFILE: stable
       BUFFER_PATH: /data/outbox.db
+      MANIFEST_PUBKEY: /app/manifest-pub.pem
       HEARTBEAT_PATH: /tmp/gateway-heartbeat
     volumes:
       - gw-buffer-1:/data

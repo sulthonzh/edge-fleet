@@ -25,6 +25,7 @@ from gateway.buffer import TelemetryBuffer
 from gateway.config import GatewayConfig
 from gateway.connectivity import is_online
 from gateway.sensors import ModbusSensorReader, SensorReader, SimSensorReader
+from gateway.manifest import verify_command
 from gateway.mqtt_client import (
     MqttTransport,
     parse_json_payload,
@@ -105,6 +106,11 @@ class DeviceLoop:
         # QoS 1 at-least-once contract: outbox rows are deleted only on broker
         # PUBACK (_on_puback); on disconnect the map is dropped so unacked
         # rows re-send in a later drain (consumers dedup via seq).
+        self._manifest_pubkey = (
+            Path(config.manifest_pubkey_path).read_bytes()
+            if config.manifest_pubkey_path
+            else None
+        )
         self._inflight: dict[int, list[int]] = {}
         self._inflight_lock = threading.Lock()
         persisted_fw = buffer.get_meta("fw")
@@ -180,21 +186,34 @@ class DeviceLoop:
         surface as an error ack the rollout orchestrator treats as a failure."""
         if topic != update_command_topic(self._config.gateway_id):
             return
-        parsed = parse_json_payload(payload)
-        if parsed is None or not isinstance(parsed.get("version"), str):
-            log.warning("ignoring malformed update command: %r", payload)
-            return
+        if self._manifest_pubkey is not None:
+            version = verify_command(payload, self._manifest_pubkey)
+            if version is None:
+                log.warning("rejecting update command: bad or missing signature")
+                self._transport_publish(
+                    update_ack_topic(self._config.gateway_id),
+                    update_ack_payload(
+                        self._config.gateway_id,
+                        self.firmware_version,
+                        "?",
+                        "rejected",
+                    ),
+                )
+                return
+        else:
+            parsed = parse_json_payload(payload)
+            if parsed is None or not isinstance(parsed.get("version"), str):
+                log.warning("ignoring malformed update command: %r", payload)
+                return
+            version = parsed["version"]
         try:
-            result = self.apply_update(parsed["version"])
+            result = self.apply_update(version)
         except Exception:
             log.exception("failed to apply update to %s", parsed["version"])
             self._transport_publish(
                 update_ack_topic(self._config.gateway_id),
                 update_ack_payload(
-                    self._config.gateway_id,
-                    self.firmware_version,
-                    parsed["version"],
-                    "error",
+                    self._config.gateway_id, self.firmware_version, version, "error"
                 ),
             )
             return

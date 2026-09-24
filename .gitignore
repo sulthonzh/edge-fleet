@@ -25,3 +25,7 @@ broker/certs/
 services/gateway/certs/
 services/ingest/certs/
 deploy/certs/
+
+# manifest signing keys (generated; private key never leaves the operator)
+deploy/keys/
+services/gateway/manifest-pub.pem
