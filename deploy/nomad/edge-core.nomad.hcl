@@ -52,8 +52,12 @@ job "edge-core" {
       config {
         image        = "localhost:5000/edge-fleet-ingest:latest"
         network_mode = "host"
+        volumes      = ["/tmp/edgefleet/ingest:/data"]
       }
       env {
+        TS_PATH       = "/data/telemetry.db"
+        PERSIST_PATH  = "/data/registry.db"
+        RETENTION_HOURS = "168"
         BROKER_HOST   = "127.0.0.1"
         BROKER_PORT   = "8883"
         MQTT_TLS      = "true"
